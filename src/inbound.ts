@@ -13,7 +13,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 // Type-only: loads the `loader/volatile-update` event this entry listens to.
 import type {} from '@deepseek-ai/cordis-plugin-loader'
-import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent'
+import type { Agent, AgentHandle, AgentOptions } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import {
@@ -266,6 +266,40 @@ function optionalPersistence(ctx: Context): { current: PersistenceProbe | undefi
   return ref
 }
 
+/** The subset of the deployment default-model service this plugin consults. */
+interface DefaultModelService {
+  currentSelection(): {
+    provider?: string
+    model?: string
+    reasoningEffort?: AgentOptions['reasoningEffort']
+  }
+}
+
+/**
+ * The route a thread session should start on.
+ *
+ * A session created through `ctx.agents` gets NO model on its own: the launcher
+ * and the HTTP entry points resolve one from `agentDefaultModel`, and a
+ * programmatic create that skips it fails its first turn with "has no
+ * provider/model". Thread sessions must therefore ask the same service, and any
+ * composition without it simply keeps its previous behaviour.
+ * @param ctx - plugin context that may carry the default-model service.
+ * @returns the agent options to pass to create/resume, or undefined.
+ */
+export function threadAgentOptions(ctx: Context): AgentOptions | undefined {
+  const get = (ctx as unknown as { get?: (name: string) => unknown }).get
+  if (typeof get !== 'function') return undefined
+  const defaults = get.call(ctx, 'agentDefaultModel') as DefaultModelService | undefined
+  if (defaults === undefined) return undefined
+  const selection = defaults.currentSelection()
+  if (selection.provider === undefined || selection.model === undefined) return undefined
+  return {
+    provider: selection.provider,
+    model: selection.model,
+    ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
+  }
+}
+
 /** Adapt `ctx.agents` (plus optional persistence) to the router's narrow port. */
 function sessionPort(ctx: Context, config: Config): SessionPort {
   const persistenceRef = optionalPersistence(ctx)
@@ -306,14 +340,20 @@ function sessionPort(ctx: Context, config: Config): SessionPort {
       return sessionExists(persistenceRef.current, sessionId)
     },
     async create(sessionId) {
+      const agentOptions = threadAgentOptions(ctx)
       const handle = await ctx.agents.create({
         sessionId: SessionId(sessionId),
         meta: { cwd: config.threadSessions.cwd ?? process.cwd() },
+        ...(agentOptions === undefined ? {} : { agentOptions }),
       })
       return toOwned(handle, wrap)
     },
     async resume(sessionId) {
-      const handle = await ctx.agents.resume({ resumeSessionId: SessionId(sessionId) })
+      const agentOptions = threadAgentOptions(ctx)
+      const handle = await ctx.agents.resume({
+        resumeSessionId: SessionId(sessionId),
+        ...(agentOptions === undefined ? {} : { agentOptions }),
+      })
       return toOwned(handle, wrap)
     },
   }

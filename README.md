@@ -200,6 +200,12 @@ Consequences that are handled, and worth knowing:
 
 Set `threadSessions.enabled: false` to route all mail into one `fallbackSessionId` instead.
 
+A thread session is created programmatically, so it has no model of its own: the plugin asks the
+deployment's `agentDefaultModel` service for `{ provider, model, reasoningEffort }` and passes it
+as `agentOptions` to `agents.create()` and `agents.resume()`. Without that, the first turn of a
+freshly created thread fails with `agent … has no provider/model`. A composition that mounts no
+default-model service keeps creating route-less agents, exactly as before.
+
 ## Follow-ups: why not `schedule_create`?
 
 Harness Schedule reminders only fire while a session has a **live root Agent**, and the only
