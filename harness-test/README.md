@@ -14,7 +14,7 @@ export AGENTMAIL_INBOX_ID=you@agentmail.to
 
 | Scenario | Mounts | Verifies |
 |---|---|---|
-| `tools` | `dsh-system-prompt`, `dsh-tools` + our tools/identity/approval | registration on the real registry, identity section reaching the assembled prompt, the `tools/pre-execute` gate, the `ctx.tools.guard()` allowlist, and `defineTool` argument validation |
+| `tools` | `dsh-system-prompt`, `dsh-tools`, `dsh-tool-executor-native` + our tools/identity/approval | registration on the real registry, identity section reaching the assembled prompt, the `tools/pre-execute` gate, the `ctx.tools.guard()` allowlist, and `defineTool` argument validation |
 | `agents` | the full spine (`dsh-session`, `dsh-llm`, `dsh-agent`, `dsh-agent-loop`, JSONL persistence) + our inbound driver | `agents.create/get/resume`, `agent.inject`, `AgentHandle.dispose`, and the persisted-branch `exists()` probe |
 
 Scenario 2 writes session logs to `./.sessions` (gitignored). Run it twice: the second

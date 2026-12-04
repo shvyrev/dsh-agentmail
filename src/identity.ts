@@ -6,6 +6,8 @@
  * @module dsh-agentmail/identity
  */
 import type { Context } from '@deepseek-ai/cordis'
+// Type-only: loads the `ctx.systemPrompt` Context augmentation this entry uses.
+import type {} from '@deepseek-ai/dsh-system-prompt'
 import { createRuntime } from './client.js'
 import { Config } from './config.js'
 import { UNTRUSTED_OPEN } from './render.js'

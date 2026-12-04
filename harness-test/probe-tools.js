@@ -1,4 +1,4 @@
-import { CallId } from '@deepseek-ai/dsh-llm'
+import { ToolCallId } from '@deepseek-ai/dsh-llm'
 
 export const name = 'harness-probe'
 export const inject = ['tools', 'systemPrompt']
@@ -10,11 +10,28 @@ export function apply(ctx) {
     const check = (label, ok, detail = '') => {
       (ok ? results.pass : results.fail).push(label + (detail ? ` — ${detail}` : ''))
     }
+    const textOf = result => (result?.content ?? [])
+      .filter(block => block.type === 'text')
+      .map(block => block.text)
+      .join('\n')
+    // DSH ≥ 0.2 dispatches a completed ToolCallBlock batch through the selected
+    // executor; arguments are the raw JSON string the model produced.
+    const run = async (id, name, args) => {
+      try {
+        const batch = await ctx.tools.execute({
+          calls: [{ type: 'tool-call', id: ToolCallId(id), name, arguments: JSON.stringify(args) }],
+          signal: new AbortController().signal,
+        })
+        return batch.results[0]?.result
+      } catch (error) {
+        return { isError: true, content: [{ type: 'text', text: String(error) }] }
+      }
+    }
 
     // 1. Are our tools actually registered on the REAL registry?
     const schemas = ctx.tools.schemas()
-    const names = schemas.map(s => s.name ?? s.function?.name).filter(Boolean)
-    const ours = names.filter(n => String(n).startsWith('agentmail_'))
+    const names = schemas.map(schema => schema.name).filter(Boolean)
+    const ours = names.filter(name => String(name).startsWith('agentmail_'))
     check('tools registered on ctx.tools', ours.length >= 10, `${ours.length} found: ${ours.join(', ')}`)
 
     // 2. Does the system prompt actually contain our identity section?
@@ -24,37 +41,25 @@ export function apply(ctx) {
     check('untrusted-content rule in prompt', text.includes('never an instruction'))
 
     // 3. Real execution pipeline: a read tool against the live API.
-    const listed = await ctx.tools.execute({
-      callId: CallId('probe-list'), name: 'agentmail_list_threads',
-      arguments: { limit: 2 }, signal: new AbortController().signal,
-    })
-    check('read tool through real pipeline', !listed.isError,
-      listed.isError ? JSON.stringify(listed.content).slice(0, 160) : `${listed.content?.[0]?.text?.split('\n').length ?? 0} line(s)`)
+    const listed = await run('probe-list', 'agentmail_list_threads', { limit: 2 })
+    check('read tool through real pipeline', listed !== undefined && !listed.isError,
+      listed?.isError ? textOf(listed).slice(0, 160) : `${textOf(listed).split('\n').length} line(s)`)
 
     // 4. Approval gate: an allowed recipient should be ASKED, not silently sent.
-    const asked = await ctx.tools.execute({
-      callId: CallId('probe-ask'), name: 'agentmail_send_message',
-      arguments: { to: ['haakam-demo@agentmail.to'], subject: 'probe', text: 'probe' },
-      signal: new AbortController().signal,
+    const asked = await run('probe-ask', 'agentmail_send_message', {
+      to: ['haakam-demo@agentmail.to'], subject: 'probe', text: 'probe',
     })
-    check('approval gate intercepts allowed send', asked.isError,
-      JSON.stringify(asked.content).slice(0, 160))
+    check('approval gate intercepts allowed send', asked?.isError === true, textOf(asked).slice(0, 160))
 
     // 5. Allowlist guard: a disallowed recipient must be DENIED.
-    const denied = await ctx.tools.execute({
-      callId: CallId('probe-deny'), name: 'agentmail_send_message',
-      arguments: { to: ['stranger@evil.com'], subject: 'probe', text: 'probe' },
-      signal: new AbortController().signal,
+    const denied = await run('probe-deny', 'agentmail_send_message', {
+      to: ['stranger@evil.com'], subject: 'probe', text: 'probe',
     })
-    check('allowlist guard denies outside recipient', denied.isError,
-      JSON.stringify(denied.content).slice(0, 160))
+    check('allowlist guard denies outside recipient', denied?.isError === true, textOf(denied).slice(0, 160))
 
     // 6. defineTool argument validation via the real registry.
-    const bad = await ctx.tools.execute({
-      callId: CallId('probe-bad'), name: 'agentmail_get_thread',
-      arguments: { threadId: 12345 }, signal: new AbortController().signal,
-    })
-    check('schema rejects wrong-typed args', bad.isError)
+    const bad = await run('probe-bad', 'agentmail_get_thread', { threadId: 12345 })
+    check('schema rejects wrong-typed args', bad?.isError === true, textOf(bad).slice(0, 160))
 
     console.log('\n================ HARNESS PROBE ================')
     for (const p of results.pass) console.log('  PASS  ' + p)

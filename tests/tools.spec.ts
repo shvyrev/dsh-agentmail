@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
-import type { JsonValue } from '@deepseek-ai/dsh-session'
 import { createRuntime, type Client } from '../src/client.js'
 import { Config } from '../src/config.js'
 import { buildTools } from '../src/tools.js'
@@ -62,6 +61,9 @@ function fakeClient(overrides: Record<string, unknown> = {}): { client: Client, 
   } as unknown as Client
   return { client, calls }
 }
+
+/** The canonical value type a tool's render callback receives. */
+type JsonValue = Parameters<ToolDefinition['output']['render']>[1]
 
 function tool(tools: ToolDefinition[], name: string): ToolDefinition {
   const found = tools.find(candidate => candidate.name === name)

@@ -6,6 +6,7 @@
  * @module dsh-agentmail/inbound
  */
 import type { Context } from '@deepseek-ai/cordis'
+import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import {
@@ -17,6 +18,19 @@ import { EVENT_TYPE, FAILURE_EVENTS, FRAME } from './naming.js'
 import { renderFailureNotice, renderInboundNotice, renderThread } from './render.js'
 import { superviseSocket, type SupervisedSocket } from './socket.js'
 import { ThreadSessionRouter, type InjectableAgent, type OwnedAgent, type SessionPort } from './threads.js'
+
+// DSH ≥ 0.2 has no shared `plugin` message source: a producer declares its own
+// kind through the merge-extensible source map. Declaring `agentmail` here also
+// gives the inbound, follow-up, and seed messages a source the Host/UI can name.
+declare module '@deepseek-ai/dsh-llm' {
+  interface MessageSourceMap {
+    /** Inbound mail, follow-up notices, and thread seeds injected by dsh-agentmail. */
+    agentmail: { kind: 'agentmail' }
+  }
+}
+
+/** The single source every message this plugin injects carries. */
+const SOURCE = { kind: 'agentmail' } as const
 
 export const name = 'agentmail-inbound'
 export const inject = ['agents']
@@ -134,9 +148,38 @@ function every(ctx: Context, ms: number, fn: () => void): void {
   })
 }
 
-/** A session-persistence backend, reduced to the one call this plugin makes. */
-interface PersistenceLike {
-  list(): Promise<{ id: string }[]>
+/**
+ * A session-persistence backend, reduced to the one call this plugin makes.
+ *
+ * DSH 0.2 exposes per-session `stat()` (undefined for an absent id). `list()`
+ * now returns snapshots whose session id lives at `snapshot.header.id`; probing
+ * the snapshot's top-level `id` silently reported every persisted session as
+ * missing, so every inbound message rebuilt its thread from the API instead of
+ * resuming the stored reasoning trail.
+ */
+export interface PersistenceProbe {
+  stat(id: SessionId): Promise<unknown>
+}
+
+/**
+ * Probe a persisted session through the backend's per-session `stat()`.
+ *
+ * Absent, erroring, or unconfigured persistence all mean "no stored session";
+ * the caller then rebuilds the thread from AgentMail instead of resuming it.
+ * @param persistence - the optional persistence service.
+ * @param sessionId - thread-derived session id.
+ * @returns whether a stored session with that exact id exists.
+ */
+export async function sessionExists(
+  persistence: PersistenceProbe | undefined,
+  sessionId: string,
+): Promise<boolean> {
+  if (persistence === undefined) return false
+  try {
+    return await persistence.stat(SessionId(sessionId)) !== undefined
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -149,10 +192,10 @@ interface PersistenceLike {
  * @param ctx - plugin context.
  * @returns a holder whose `current` is set once the service is available.
  */
-function optionalPersistence(ctx: Context): { current: PersistenceLike | undefined } {
-  const ref: { current: PersistenceLike | undefined } = { current: undefined }
+function optionalPersistence(ctx: Context): { current: PersistenceProbe | undefined } {
+  const ref: { current: PersistenceProbe | undefined } = { current: undefined }
   ctx.inject(['sessionPersistence'], scoped => {
-    ref.current = (scoped as unknown as { sessionPersistence: PersistenceLike }).sessionPersistence
+    ref.current = (scoped as unknown as { sessionPersistence: PersistenceProbe }).sessionPersistence
   })
   return ref
 }
@@ -160,10 +203,7 @@ function optionalPersistence(ctx: Context): { current: PersistenceLike | undefin
 /** Adapt `ctx.agents` (plus optional persistence) to the router's narrow port. */
 function sessionPort(ctx: Context, config: Config): SessionPort {
   const persistenceRef = optionalPersistence(ctx)
-  const wrap = (agent: {
-    inject(message: ReturnType<typeof createUserMessage>): void
-    followup(message: ReturnType<typeof createUserMessage>): void
-  }): InjectableAgent => ({
+  const wrap = (agent: Agent): InjectableAgent => ({
     inject(text) {
       agent.inject(message(text))
     },
@@ -174,7 +214,7 @@ function sessionPort(ctx: Context, config: Config): SessionPort {
 
   const message = (text: string): ReturnType<typeof createUserMessage> => createUserMessage({
     content: [{ type: 'text', text }],
-    source: { kind: 'plugin', plugin: 'dsh-agentmail' },
+    source: SOURCE,
   })
 
   return {
@@ -194,14 +234,10 @@ function sessionPort(ctx: Context, config: Config): SessionPort {
       // so {@link persistenceRef} resolves it through a nested fiber that only
       // runs if the service exists. Absent, every thread rebuilds from the API:
       // that costs the reasoning trail, never correctness.
-      const persistence = persistenceRef.current
-      if (persistence === undefined) return false
-      try {
-        const headers = await persistence.list()
-        return headers.some(header => header.id === sessionId)
-      } catch {
-        return false
-      }
+      // `stat` answers existence directly and reads no event log; `list`
+      // would allocate one snapshot per stored session on every inbound
+      // message.
+      return sessionExists(persistenceRef.current, sessionId)
     },
     async create(sessionId) {
       const handle = await ctx.agents.create({
@@ -218,11 +254,11 @@ function sessionPort(ctx: Context, config: Config): SessionPort {
 }
 
 function toOwned(
-  handle: { agent: unknown, dispose(): Promise<void> | void },
-  wrap: (agent: never) => InjectableAgent,
+  handle: AgentHandle,
+  wrap: (agent: Agent) => InjectableAgent,
 ): OwnedAgent {
   return {
-    agent: wrap(handle.agent as never),
+    agent: wrap(handle.agent),
     dispose: () => handle.dispose(),
   }
 }

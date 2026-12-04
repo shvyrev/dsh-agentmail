@@ -17,10 +17,12 @@ export function apply(ctx) {
     // A cold first run has no log from a previous process, and a log written
     // moments ago may not have flushed yet. Those checks are only meaningful
     // on a second run, which is also the real scenario: restart, then resume.
-    const target = 'agentmail-2f4aef19-0068-488f-85e7-7bfcc6a6d199'
+    const target = SessionId('agentmail-2f4aef19-0068-488f-85e7-7bfcc6a6d199')
     let priorLog = false
     if (persistence) {
-      try { priorLog = (await persistence.list()).some(h => h.id === target) } catch {}
+      // DSH ≥ 0.2 answers existence through stat(); list() snapshots nest the
+      // id under header.id and no longer expose it at the top level.
+      try { priorLog = (await persistence.stat(target)) !== undefined } catch {}
     }
     const checkPersisted = (l, ok, d = '') => {
       if (!priorLog) skip.push(l + ' — skipped: cold run, no log from a previous process')
@@ -43,22 +45,21 @@ export function apply(ctx) {
       try {
         handle.agent.inject(createUserMessage({
           content: [{ type: 'text', text: 'seeded thread history' }],
-          source: { kind: 'plugin', plugin: 'dsh-agentmail' },
+          source: { kind: 'agentmail' },
         }))
-        check('agent.inject() accepts a plugin-sourced message', true)
+        check('agent.inject() accepts an agentmail-sourced message', true)
       } catch (e) {
-        check('agent.inject() accepts a plugin-sourced message', false, String(e).slice(0, 220))
+        check('agent.inject() accepts an agentmail-sourced message', false, String(e).slice(0, 220))
       }
 
       check('optional sessionPersistence resolved via ctx.inject', persistence !== undefined)
       if (persistence) {
         try {
-          const headers = await persistence.list()
-          const ids = headers.map(h => h.id)
-          checkPersisted('persistence.list() exposes .id for the exists() probe',
-            ids.includes(String(sid)), `${headers.length} session(s)`)
+          const snapshot = await persistence.stat(sid)
+          checkPersisted('persistence.stat() finds the thread session',
+            snapshot !== undefined, snapshot === undefined ? 'missing' : String(sid))
         } catch (e) {
-          check('persistence.list() exposes .id for the exists() probe', false, String(e).slice(0, 180))
+          check('persistence.stat() finds the thread session', false, String(e).slice(0, 180))
         }
       }
 
@@ -70,8 +71,8 @@ export function apply(ctx) {
       // which is what makes disposal non-destructive.
       if (persistence) {
         try {
-          const ids = (await persistence.list()).map(h => h.id)
-          checkPersisted('session log survives disposal (persisted branch works)', ids.includes(String(sid)))
+          checkPersisted('session log survives disposal (persisted branch works)',
+            (await persistence.stat(sid)) !== undefined)
         } catch { checkPersisted('session log survives disposal (persisted branch works)', false) }
       }
 

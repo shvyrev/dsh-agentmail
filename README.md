@@ -240,7 +240,7 @@ resolves. The gate now checks the allowlist first and returns `deny`, making the
 independent of pipeline ordering. The guard remains as the monotonic backstop.
 
 **Session-log flush is not immediate.** A session created and disposed inside the flush window
-may not appear in `persistence.list()` yet, so `exists()` can return a false negative and rebuild
+may not appear in `persistence.stat()` yet, so `exists()` can return a false negative and rebuild
 that thread from the API instead of resuming it. Verified benign: `agents.create()` on an id that
 already has a log neither throws nor destroys it, so the cost is the reasoning trail, never
 correctness or data.
