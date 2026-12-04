@@ -3,16 +3,23 @@
  *
  * This is the capability the MCP path cannot offer, and the reason this plugin
  * exists as native code rather than a YAML snippet.
+ *
+ * The API key, the inbox, and the inbound mode are volatile settings, so the
+ * plugin activates with none of them: it logs that it is waiting, registers its
+ * timers, and starts (or restarts) the transport the moment the settings card
+ * supplies a key — no application restart, no YAML edit.
  * @module dsh-agentmail/inbound
  */
 import type { Context } from '@deepseek-ai/cordis'
+// Type-only: loads the `loader/volatile-update` event this entry listens to.
+import type {} from '@deepseek-ai/cordis-plugin-loader'
 import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import {
   createRuntime, requestOptions, threadIdOf, toRenderable, type RawMessage, type Runtime,
 } from './client.js'
-import { Config } from './config.js'
+import { Config, pathsTouch, type LiveSettings } from './config.js'
 import { sweepFollowups } from './followup.js'
 import { EVENT_TYPE, FAILURE_EVENTS, FRAME } from './naming.js'
 import { renderFailureNotice, renderInboundNotice, renderThread } from './render.js'
@@ -32,9 +39,30 @@ declare module '@deepseek-ai/dsh-llm' {
 /** The single source every message this plugin injects carries. */
 const SOURCE = { kind: 'agentmail' } as const
 
+/** Config roots whose change requires the inbound transport to be rebuilt. */
+const TRANSPORT_PATHS = ['apiKey', 'inboxId', 'autoCreateInbox', 'inbound'] as const
+
 export const name = 'agentmail-inbound'
 export const inject = ['agents']
 export { Config }
+
+/** What the inbound driver should do for the configuration it sees right now. */
+export type TransportPlan = 'off' | 'waiting' | 'websocket' | 'poll'
+
+/**
+ * Decide the inbound transport from live settings.
+ *
+ * Pure on purpose: the decision is the part that a missing API key changes, and
+ * a test can assert every combination without opening a socket.
+ * @param settings - live settings view.
+ * @returns whether to stay off, wait for a key, or which transport to run.
+ */
+export function transportPlan(settings: LiveSettings): TransportPlan {
+  const mode = settings.inboundMode()
+  if (mode === 'off') return 'off'
+  if (!settings.configured()) return 'waiting'
+  return mode === 'websocket' ? 'websocket' : 'poll'
+}
 
 /**
  * Wire inbound mail into the agent registry.
@@ -42,9 +70,8 @@ export { Config }
  * @param config - validated configuration.
  */
 export function apply(ctx: Context, config: Config): void {
-  if (config.inbound.mode === 'off') return
-
   const runtime = createRuntime(config)
+  const settings = runtime.settings
   const onError = (error: unknown, where: string): void => {
     ctx.logger?.warn?.(`[dsh-agentmail] ${where}: ${String(error)}`)
   }
@@ -64,7 +91,7 @@ export function apply(ctx: Context, config: Config): void {
     await router.deliver(
       threadId,
       renderInboundNotice(message, config.maxBodyChars),
-      config.inbound.wakeIdleAgent,
+      settings.wakeIdleAgent(),
     )
   }
 
@@ -125,11 +152,50 @@ export function apply(ctx: Context, config: Config): void {
     }
   }
 
-  if (config.inbound.mode === 'websocket') {
-    startSocket(ctx, runtime, config, handleEvent, backfill, onError)
-  } else {
-    startPolling(ctx, runtime, config, deliverMessage, onError)
+  /** The running inbound transport, or undefined while none should run. */
+  let transport: (() => void) | undefined
+  /** Whether the "waiting for apiKey" notice was already logged. */
+  let waitingAnnounced = false
+
+  const stopTransport = (): void => {
+    transport?.()
+    transport = undefined
   }
+
+  /**
+   * Start the transport the CURRENT configuration asks for.
+   *
+   * Called at activation and again after every volatile config change, so a key
+   * saved from the settings card opens the subscription in place.
+   */
+  const startTransport = (): void => {
+    stopTransport()
+    const plan = transportPlan(settings)
+    if (plan === 'off') {
+      waitingAnnounced = false
+      return
+    }
+    if (plan === 'waiting') {
+      if (!waitingAnnounced) {
+        waitingAnnounced = true
+        ctx.logger?.info?.(
+          '[dsh-agentmail] waiting for apiKey: open the dsh-agentmail plugin settings card in DSH'
+          + ' (Plugins → dsh-agentmail → Settings) and set apiKey. Inbound mail starts by itself once it is saved.',
+        )
+      }
+      return
+    }
+    waitingAnnounced = false
+    transport = plan === 'websocket'
+      ? startSocket(runtime, config, handleEvent, backfill, onError)
+      : startPolling(runtime, config, deliverMessage, onError)
+  }
+
+  startTransport()
+  ctx.effect(() => () => { stopTransport() })
+  ctx.on('loader/volatile-update', (paths) => {
+    if (pathsTouch(paths, TRANSPORT_PATHS)) startTransport()
+  })
 
   startIdleSweep(ctx, config, router, onError)
   startFollowupSweep(ctx, runtime, config, router, onError)
@@ -263,57 +329,59 @@ function toOwned(
   }
 }
 
-/** Open and supervise the WebSocket. */
+/**
+ * Open and supervise the WebSocket.
+ * @returns a disposer that stops the supervisor.
+ */
 function startSocket(
-  ctx: Context,
   runtime: Runtime,
   config: Config,
   onMessage: (payload: unknown) => void,
   backfill: () => Promise<void>,
   onError: (error: unknown, where: string) => void,
-): void {
-  ctx.effect(() => {
-    const supervisor = superviseSocket({
-      async connect() {
-        const socket = await runtime.client.websockets.connect({
-          reconnectAttempts: config.inbound.reconnectAttempts,
-          connectionTimeoutInSeconds: config.inbound.connectionTimeoutSeconds,
+): () => void {
+  const supervisor = superviseSocket({
+    async connect() {
+      const socket = await runtime.client.websockets.connect({
+        reconnectAttempts: config.inbound.reconnectAttempts,
+        connectionTimeoutInSeconds: config.inbound.connectionTimeoutSeconds,
+      })
+      return socket as unknown as SupervisedSocket
+    },
+    onOpen(socket) {
+      void runtime.inboxId().then(inboxId => {
+        // sendSubscribe throws unless the socket is OPEN, and 'open' fires
+        // again after every SDK-internal reconnect — so subscription and
+        // backfill both belong here.
+        ;(socket as unknown as {
+          sendSubscribe(message: { type: 'subscribe', inboxIds: string[], eventTypes: string[] }): void
+        }).sendSubscribe({
+          type: 'subscribe',
+          inboxIds: [inboxId],
+          eventTypes: config.inbound.eventTypes,
         })
-        return socket as unknown as SupervisedSocket
-      },
-      onOpen(socket) {
-        void runtime.inboxId().then(inboxId => {
-          // sendSubscribe throws unless the socket is OPEN, and 'open' fires
-          // again after every SDK-internal reconnect — so subscription and
-          // backfill both belong here.
-          ;(socket as unknown as {
-            sendSubscribe(message: { type: 'subscribe', inboxIds: string[], eventTypes: string[] }): void
-          }).sendSubscribe({
-            type: 'subscribe',
-            inboxIds: [inboxId],
-            eventTypes: config.inbound.eventTypes,
-          })
-          void backfill()
-        }).catch(error => { onError(error, 'subscribe') })
-      },
-      onMessage,
-      onError,
-      onReplace: reason => { onError(new Error(reason), 'replacing socket') },
-    })
-    return () => { supervisor.stop() }
+        void backfill()
+      }).catch(error => { onError(error, 'subscribe') })
+    },
+    onMessage,
+    onError,
+    onReplace: reason => { onError(new Error(reason), 'replacing socket') },
   })
+  return () => { supervisor.stop() }
 }
 
-/** Poll for new mail where a WebSocket is unavailable. */
+/**
+ * Poll for new mail where a WebSocket is unavailable.
+ * @returns a disposer that stops the polling timer.
+ */
 function startPolling(
-  ctx: Context,
   runtime: Runtime,
   config: Config,
   deliver: (raw: RawMessage) => Promise<void>,
   onError: (error: unknown, where: string) => void,
-): void {
+): () => void {
   let after: Date | undefined
-  every(ctx, config.inbound.pollIntervalMs, () => {
+  const timer = setInterval(() => {
     void (async () => {
       try {
         const inboxId = await runtime.inboxId()
@@ -331,7 +399,8 @@ function startPolling(
         onError(error, 'poll')
       }
     })()
-  })
+  }, config.inbound.pollIntervalMs)
+  return () => { clearInterval(timer) }
 }
 
 /** Dispose thread sessions that have gone idle. */
@@ -355,8 +424,11 @@ function startFollowupSweep(
   router: ThreadSessionRouter,
   onError: (error: unknown, where: string) => void,
 ): void {
-  if (config.readOnly) return
+  const settings = runtime.settings
   every(ctx, config.threadSessions.followupSweepMs, () => {
+    // Nothing to sweep while the integration is off or no key is configured;
+    // both can change while the plugin runs.
+    if (config.readOnly || settings.inboundMode() === 'off' || !settings.configured()) return
     void sweepFollowups({ runtime, router, onError })
   })
 }

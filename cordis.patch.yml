@@ -3,6 +3,11 @@
 # Four independent rows: a deployment can override or drop any one of them from
 # its own profile patch without touching this package. Remember that a patch
 # replaces a row's whole `config`, so an override must restate every key it needs.
+#
+# `apiKey` is optional on purpose. With no key the plugin stays enabled and idle
+# instead of failing validation, and the key can be pasted into the plugin's own
+# settings card (Plugins → dsh-agentmail → Settings). Every row below also
+# accepts the same values from that card, which writes them into this profile.
 - insert:
     - id: agentmail-tools
       name: dsh-agentmail/tools

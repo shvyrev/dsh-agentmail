@@ -41,10 +41,33 @@ four things below.
 ### This plugin
 
 ```sh
-export AGENTMAIL_API_KEY=...
 dsh plugin --profile demo add dsh-agentmail   # or: add github:agentmail-to/dsh-agentmail#<sha>
 dsh --profile demo
 ```
+
+Then open **Plugins → dsh-agentmail → Settings** in DSH and paste the API key. The plugin runs
+without a key and starts working the moment one is saved; no YAML edit and no restart. Supplying
+`AGENTMAIL_API_KEY` in the environment still works and seeds the bundle's default configuration.
+
+### Configure from the plugin card
+
+The card renders its own form on the bundle's page in **Plugins → Installed plugins**:
+
+| Field | What saving it does |
+|---|---|
+| API key | Write-only, stored in the profile, never sent back to the browser. Shown as “Key is set” / “Waiting for API key”. |
+| Inbox id | Pins the inbox; empty means the first inbox the key can see, created when allowed. |
+| Create an inbox automatically | Whether an absent inbox may be created. |
+| Ask for approval before sending | The outbound approval gate. |
+| Allowed recipients | One address or `@domain.com` per line; empty means no restriction. |
+| Inbound mail | `WebSocket`, `Polling`, or `Off`. |
+| Wake idle sessions | Whether inbound mail may wake a cold thread session. |
+
+Saving writes the same values into the four plugin rows, so a deployment never has to keep
+their `config` blocks in sync by hand. The fields are declared `.volatile()` in the Config
+schema, which is what lets DSH write them and lets the running plugins pick the new values up
+without an application restart: the inbound transport is stopped and restarted by itself when
+a key or the inbound mode changes.
 
 | Capability | MCP client | This plugin |
 |---|---|---|
@@ -74,6 +97,10 @@ Four independent plugins, so a deployment can drop any one from its own patch la
 | `dsh-agentmail/identity` | `systemPrompt` | Inbox identity and the untrusted-content rules |
 | `dsh-agentmail/approval` | `tools` | Recipient allowlist + human approval on outbound |
 | `dsh-agentmail/inbound` | `agents` | Inbound mail, thread sessions, follow-up sweep |
+
+The package also ships a browser half (`client.js`, declared as `dsh.client`): it registers the
+AgentMail settings card on the bundle's page in **Plugins**, so the same four rows can be
+configured from the UI instead of from YAML.
 
 ## Tools
 
@@ -201,18 +228,22 @@ Layered on top:
 
 ## Configuration
 
+Fields marked **UI** are the ones the plugin card form edits (they are `.volatile()` in the
+schema, so saving applies without a remount). The rest are ordinary configuration: editing them
+in the patch restarts the plugin.
+
 | Key | Default | Notes |
 |---|---|---|
-| `apiKey` | — | Required. Prefer `!!js process.env.AGENTMAIL_API_KEY`. |
-| `inboxId` | discovered | Created on first use when absent |
-| `autoCreateInbox` | `true` | |
+| `apiKey` | — | **UI.** Optional. Empty starts the plugin in waiting mode: tools answer with an actionable error, inbound stays idle, and nothing crashes. `!!js process.env.AGENTMAIL_API_KEY` still seeds it. |
+| `inboxId` | discovered | **UI.** Created on first use when absent |
+| `autoCreateInbox` | `true` | **UI** |
 | `readOnly` | `false` | |
-| `requireApprovalForSend` | `true` | |
-| `allowedRecipients` | `[]` | Addresses or `@domain.com` suffixes |
+| `requireApprovalForSend` | `true` | **UI** |
+| `allowedRecipients` | `[]` | **UI.** Addresses or `@domain.com` suffixes |
 | `maxBodyChars` | `8000` | Per-message body budget |
 | `timeoutMs` / `maxRetries` | `30000` / `2` | |
-| `inbound.mode` | `websocket` | or `poll`, `off` |
-| `inbound.wakeIdleAgent` | `false` | |
+| `inbound.mode` | `websocket` | **UI.** or `poll`, `off` |
+| `inbound.wakeIdleAgent` | `false` | **UI** |
 | `inbound.eventTypes` | `['message.received']` | Same dotted spelling as `eventType` |
 | `threadSessions.enabled` | `true` | |
 | `threadSessions.sessionIdPrefix` | `agentmail-` | Avoid `:` — see below |

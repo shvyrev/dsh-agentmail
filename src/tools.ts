@@ -9,7 +9,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import type { InferValue, ToolDefinition } from '@deepseek-ai/dsh-tools'
+import type { InferValue, ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { createRuntime, requestOptions, toRenderable, todayIso, type Runtime } from './client.js'
 import { Config } from './config.js'
 import { followupLabel } from './naming.js'
@@ -53,6 +53,10 @@ const THREAD_SUMMARY = {
 
 /**
  * Register the AgentMail tool surface.
+ *
+ * Registration never depends on the API key: the tools stay visible so the
+ * model learns what the plugin offers, and a call made before the key is set
+ * fails with {@link API_KEY_MISSING} instead of the plugin refusing to start.
  * @param ctx - plugin context.
  * @param config - validated configuration.
  */
@@ -76,17 +80,39 @@ export function buildTools(runtime: Runtime): ToolDefinition[] {
     getThread(runtime),
     search(runtime),
   ]
-  if (config.readOnly) return tools
-  return [
-    ...tools,
-    createInbox(runtime),
-    sendMessage(runtime),
-    reply(runtime),
-    createDraft(runtime),
-    sendDraft(runtime),
-    updateLabels(runtime),
-    followup(runtime),
-  ]
+  const all = config.readOnly
+    ? tools
+    : [
+        ...tools,
+        createInbox(runtime),
+        sendMessage(runtime),
+        reply(runtime),
+        createDraft(runtime),
+        sendDraft(runtime),
+        updateLabels(runtime),
+        followup(runtime),
+      ]
+  return all.map(tool => requireApiKey(tool, runtime))
+}
+
+/**
+ * Guard one definition on a configured API key.
+ *
+ * The executor turns a thrown body error into a canonical failed result, so the
+ * model receives the message as structured tool failure text rather than as a
+ * broken successful value.
+ * @param tool - the definition to wrap.
+ * @param runtime - client and inbox identity.
+ * @returns the same definition, failing early while no key is configured.
+ */
+export function requireApiKey(tool: ToolDefinition, runtime: Runtime): ToolDefinition {
+  return {
+    ...tool,
+    async execute(args: unknown, exec: ToolRunContext): Promise<unknown> {
+      runtime.assertConfigured()
+      return tool.execute(args, exec)
+    },
+  }
 }
 
 function listInboxes(runtime: Runtime): ToolDefinition {

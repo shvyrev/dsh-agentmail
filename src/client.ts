@@ -5,10 +5,15 @@
  * Because the plugin keeps no local mapping store, AgentMail availability is a
  * hard dependency for session rehydration — retry and timeout policy is owned
  * here rather than left to each call site.
+ *
+ * The API key is volatile: a deployment may start with no key at all and have
+ * one pasted into the plugin settings card later. Everything that talks to
+ * AgentMail therefore resolves the client and the inbox through the current
+ * configuration rather than through values captured at activation.
  * @module dsh-agentmail/client
  */
 import { AgentMailClient } from 'agentmail'
-import type { Config } from './config.js'
+import { API_KEY_MISSING, liveSettings, type Config, type LiveSettings } from './config.js'
 import type { RenderableMessage } from './render.js'
 
 /** The subset of the AgentMail SDK this plugin uses. */
@@ -16,12 +21,15 @@ export type Client = AgentMailClient
 
 /**
  * Build a client from resolved configuration.
+ *
+ * The caller is expected to have checked the key: an empty key produces a
+ * client whose every request fails with the SDK's own authentication error.
  * @param config - plugin configuration.
  * @returns a configured AgentMail client.
  */
 export function createClient(config: Config): Client {
   return new AgentMailClient({
-    apiKey: config.apiKey,
+    apiKey: liveSettings(config).apiKey(),
     ...(config.baseUrl === undefined ? {} : { baseUrl: config.baseUrl }),
   })
 }
@@ -50,13 +58,15 @@ export function requestOptions(config: Config, signal?: AbortSignal): {
  * @throws when no inbox exists and creation is disabled.
  */
 export async function resolveInboxId(client: Client, config: Config): Promise<string> {
-  if (config.inboxId !== undefined && config.inboxId.length > 0) return config.inboxId
+  const settings = liveSettings(config)
+  const configured = settings.inboxId()
+  if (configured !== undefined) return configured
 
   const existing = await client.inboxes.list({ limit: 1 }, requestOptions(config))
   const first = existing.inboxes?.[0]
   if (first !== undefined) return first.inboxId
 
-  if (!config.autoCreateInbox) {
+  if (!settings.autoCreateInbox()) {
     throw new Error(
       'dsh-agentmail: no inbox configured and none exists. Set `inboxId` or enable `autoCreateInbox`.',
     )
@@ -67,8 +77,18 @@ export async function resolveInboxId(client: Client, config: Config): Promise<st
 
 /** Client plus lazily resolved inbox identity, shared by every entry point. */
 export interface Runtime {
+  /** A client for the key that is current now; rebuilt when the key changes. */
   readonly client: Client
   readonly config: Config
+  /** Live view of the settings-card fields. */
+  readonly settings: LiveSettings
+  /** Whether an API key is configured at all. */
+  configured(): boolean
+  /**
+   * Fail with the actionable settings-card message when no key is configured.
+   * @throws an Error carrying {@link API_KEY_MISSING}.
+   */
+  assertConfigured(): void
   /** Memoized inbox resolution; a failure is not cached. */
   inboxId(): Promise<string>
 }
@@ -79,17 +99,48 @@ export interface Runtime {
  * @param client - optional client override, for tests.
  * @returns the runtime.
  */
-export function createRuntime(config: Config, client: Client = createClient(config)): Runtime {
-  let pending: Promise<string> | undefined
+export function createRuntime(config: Config, override?: Client): Runtime {
+  const settings = liveSettings(config)
+  let built: { apiKey: string; client: Client } | undefined
+  let resolved: { identity: string; pending: Promise<string> } | undefined
+
+  /** A client for the key that is current now, rebuilt when the key changes. */
+  const clientFor = (): Client => {
+    if (override !== undefined) return override
+    const apiKey = settings.apiKey()
+    if (built === undefined || built.apiKey !== apiKey) built = { apiKey, client: createClient(config) }
+    return built.client
+  }
+
+  /** Identifies the values a resolved inbox was derived from. */
+  const identity = (): string => {
+    const configured = settings.inboxId()
+    return `${settings.apiKey()}\u0000${configured ?? ''}\u0000${String(settings.autoCreateInbox())}`
+  }
+
   return {
-    client,
     config,
+    settings,
+    get client(): Client {
+      return clientFor()
+    },
+    configured() {
+      return settings.configured()
+    },
+    assertConfigured() {
+      if (!settings.configured()) throw new Error(API_KEY_MISSING)
+    },
     inboxId() {
-      pending ??= resolveInboxId(client, config).catch((error: unknown) => {
-        pending = undefined // a transient failure must not poison every later call
-        throw error
-      })
-      return pending
+      const key = identity()
+      if (resolved === undefined || resolved.identity !== key) {
+        const pending = resolveInboxId(clientFor(), config).catch((error: unknown) => {
+          // A transient failure must not poison every later call.
+          if (resolved?.pending === pending) resolved = undefined
+          throw error
+        })
+        resolved = { identity: key, pending }
+      }
+      return resolved.pending
     },
   }
 }

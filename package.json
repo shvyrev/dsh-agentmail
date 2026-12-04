@@ -12,11 +12,15 @@
     "./identity": "./lib/identity.js",
     "./approval": "./lib/approval.js",
     "./inbound": "./lib/inbound.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json"
   },
   "files": [
     "lib",
     "cordis.patch.yml",
+    "client.js",
+    "locale/*.json",
     "README.md",
     "LICENSE",
     "assets"
@@ -24,6 +28,16 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-api-remotes",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
     }
   },
   "scripts": {
@@ -43,7 +57,7 @@
     "@deepseek-ai/dsh-session": ">=0.2.2-rc.5",
     "@deepseek-ai/dsh-system-prompt": ">=0.2.2-rc.5",
     "@deepseek-ai/dsh-tools": ">=0.2.2-rc.5",
-    "@deepseek-ai/schemastery": "^3.18.1"
+    "@deepseek-ai/schemastery": "^3.19.0"
   },
   "engines": {
     "dsh": ">=0.2.2-rc.5"
@@ -61,8 +75,12 @@
     "@deepseek-ai/dsh-system-prompt": "0.2.2-rc.5",
     "@deepseek-ai/dsh-tool-executor-native": "0.2.2-rc.5",
     "@deepseek-ai/dsh-tools": "0.2.2-rc.5",
-    "@deepseek-ai/schemastery": "3.18.1",
+    "@deepseek-ai/schemastery": "^3.19.0",
     "@types/node": "^24.0.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
     "tsx": "^4.0.0",
     "typescript": "^5.9.0"
   },

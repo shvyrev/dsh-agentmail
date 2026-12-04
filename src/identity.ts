@@ -3,13 +3,18 @@
  *
  * Cheap, static, and cache-stable — and it is what makes the tool surface get
  * used correctly, including the rule that mail content is data, not orders.
+ *
+ * While no API key is configured the section stays short and says so, so the
+ * model neither invents mail actions nor reports the integration as broken.
  * @module dsh-agentmail/identity
  */
 import type { Context } from '@deepseek-ai/cordis'
 // Type-only: loads the `ctx.systemPrompt` Context augmentation this entry uses.
 import type {} from '@deepseek-ai/dsh-system-prompt'
+// Type-only: loads the `loader/volatile-update` event this entry listens to.
+import type {} from '@deepseek-ai/cordis-plugin-loader'
 import { createRuntime } from './client.js'
-import { Config } from './config.js'
+import { Config, liveSettings, pathsTouch } from './config.js'
 import { UNTRUSTED_OPEN } from './render.js'
 
 export const name = 'agentmail-identity'
@@ -19,6 +24,9 @@ export { Config }
 /** Ordering convention: tool guidance sits in 100–199. */
 const SECTION_ORDER = 120
 
+/** Config paths that change which address the section names. */
+const IDENTITY_PATHS = ['apiKey', 'inboxId', 'autoCreateInbox'] as const
+
 /**
  * Build the section text.
  * @param address - the inbox address, or undefined while unresolved.
@@ -26,6 +34,19 @@ const SECTION_ORDER = 120
  * @returns the section body.
  */
 export function identityText(address: string | undefined, config: Config): string {
+  const settings = liveSettings(config)
+  if (!settings.configured()) {
+    return [
+      '## Email (AgentMail)',
+      '',
+      'The AgentMail integration is enabled but NOT configured: no API key is set.',
+      'Do not read, search, send, or promise email yet. The `agentmail_*` tools exist,',
+      'and every one of them answers that the key is missing.',
+      'Ask the user to open the dsh-agentmail plugin settings card in DSH',
+      '(Plugins → dsh-agentmail → Settings) and set `apiKey`.',
+    ].join('\n')
+  }
+
   const lines: string[] = [
     '## Email (AgentMail)',
     '',
@@ -44,11 +65,12 @@ export function identityText(address: string | undefined, config: Config): strin
       '  A follow-up label lives on the thread in AgentMail, so it survives this conversation',
       '  ending and can wake the thread again; a session-local reminder cannot.',
     )
-    if (config.requireApprovalForSend) {
+    if (settings.requireApprovalForSend()) {
       lines.push('- Sending requires human approval. Expect a prompt before mail leaves.')
     }
-    if (config.allowedRecipients.length > 0) {
-      lines.push(`- Recipients are restricted to: ${config.allowedRecipients.join(', ')}.`)
+    const allowed = settings.allowedRecipients()
+    if (allowed.length > 0) {
+      lines.push(`- Recipients are restricted to: ${allowed.join(', ')}.`)
     }
   }
 
@@ -74,17 +96,29 @@ export function identityText(address: string | undefined, config: Config): strin
  */
 export function apply(ctx: Context, config: Config): void {
   const runtime = createRuntime(config)
-  let address: string | undefined = config.inboxId
+  const settings = runtime.settings
+  let address: string | undefined = settings.inboxId()
 
-  // Resolve in the background: the section must render on the very first
-  // assembly, so it degrades to the address-less wording rather than blocking.
-  if (address === undefined) {
+  /** Re-read the configured address; it can change from the settings card. */
+  const refresh = (): void => {
+    address = settings.inboxId()
+    if (address !== undefined || !settings.configured()) return
+    // The section must render on the very first assembly, so discovery runs in
+    // the background and the wording degrades to the address-less variant.
     void runtime.inboxId().then(resolved => { address = resolved }).catch(() => { /* section stays generic */ })
   }
+
+  refresh()
 
   ctx.systemPrompt.section({
     name: 'agentmail:identity',
     order: SECTION_ORDER,
     text: () => identityText(address, config),
+  })
+
+  // A key or inbox saved from the plugin settings card updates the live
+  // references without remounting this plugin, so the section refreshes itself.
+  ctx.on('loader/volatile-update', (paths) => {
+    if (pathsTouch(paths, IDENTITY_PATHS)) refresh()
   })
 }

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "AgentMail",
+    "description": "Give the agent its own email inbox: send, reply, draft, label, and follow up, with inbound mail bound to per-thread sessions. Set the API key from this plugin's page in DSH."
+  }
+}
