@@ -200,6 +200,21 @@ Consequences that are handled, and worth knowing:
 
 Set `threadSessions.enabled: false` to route all mail into one `fallbackSessionId` instead.
 
+A thread session is composed the way the Web UI composes one, because a bare
+`ctx.agents.create()` produces an Agent that merely holds messages:
+
+| What | Who supplies it | Without it |
+|---|---|---|
+| **Agent preset** (file, shell, search tools) | `agentPresets.mount()` inside the create `setup` | the agent has only globally mounted tools and cannot touch its own project |
+| **Workspace membership** | `workspaceRegistry.resolveByPath(cwd)?.attachSession(id)` | the session shows under "Ungrouped" even though its directory is a Workspace path |
+| **Title** | `sessionTitle.rename(session, subject)` | the row is "Untitled" — the automatic titler keys on the first human prompt, and an inbound email is not one |
+
+All three mirror what `dsh-schedule` does for timer-created sessions and what
+`dsh-api-session-controller` does for a person clicking "New Session". Each
+degrades to a logged warning, so a missing title service never costs a message.
+Resumed thread sessions re-mount the preset recorded in their header, which is
+how a session created by an older build gains its tools on the next message.
+
 A thread session is created programmatically, so it has no model of its own: the plugin asks the
 deployment's `agentDefaultModel` service for `{ provider, model, reasoningEffort }` and passes it
 as `agentOptions` to `agents.create()` and `agents.resume()`. Without that, the first turn of a
@@ -342,6 +357,7 @@ in the patch restarts the plugin.
 | `threadSessions.projectsRoot` | — | Enables routing: one folder per project under this absolute path |
 | `threadSessions.defaultProject` | — | Folder under `projectsRoot` used when the subject names none |
 | `threadSessions.routes` | `[]` | `[{match, cwd}]` aliases, checked before subject tags |
+| `threadSessions.agentPreset` | deployment default | Preset a new thread session runs |
 
 ## Implementation notes
 

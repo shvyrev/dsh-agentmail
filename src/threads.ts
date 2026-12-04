@@ -11,6 +11,14 @@ import type { Config } from './config.js'
 import { sessionIdFor } from './naming.js'
 import { renderRoute, type Route } from './routing.js'
 
+/** What routing decided a new thread Session should be. */
+export interface CreateOptions {
+  /** Working directory for the new Session, when routing chose one. */
+  cwd?: string
+  /** Title derived from the subject line. */
+  title?: string
+}
+
 /** The agent surface this module needs. Narrow on purpose, so it can be faked. */
 export interface InjectableAgent {
   inject(text: string): void
@@ -35,9 +43,9 @@ export interface SessionPort {
   /**
    * Create a fresh agent on this session id.
    * @param sessionId - identity shared by the agent registry and the session log.
-   * @param cwd - working directory for the new session, when routing chose one.
+   * @param options - working directory and title routing chose for the Session.
    */
-  create(sessionId: string, cwd?: string): Promise<OwnedAgent>
+  create(sessionId: string, options?: CreateOptions): Promise<OwnedAgent>
   /** Resume an agent from its persisted log. */
   resume(sessionId: string): Promise<OwnedAgent>
 }
@@ -201,7 +209,10 @@ export class ThreadSessionRouter {
       // model sees the directory, never the reasoning behind it.
       const seed = await this.options.seedThread(threadId)
       const routed = route === undefined ? seed : `${renderRoute(route)}\n\n${seed}`
-      const owned = await this.options.sessions.create(sessionId, route?.cwd)
+      const owned = await this.options.sessions.create(sessionId, {
+        ...(route?.cwd === undefined ? {} : { cwd: route.cwd }),
+        ...(route?.title === undefined ? {} : { title: route.title }),
+      })
       this.track(sessionId, owned)
       if (routed.length > 0) owned.agent.inject(routed)
       return { agent: owned.agent, branch: this.branchFor('created') }

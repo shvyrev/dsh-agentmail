@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { Config } from '../src/config.js'
 import {
-  projectDirectory, renderRoute, resolveRoute, subjectTags, subjectWord, type RouteDeps,
+  projectDirectory, renderRoute, resolveRoute, subjectTags, subjectWord, titleFromSubject, type RouteDeps,
 } from '../src/routing.js'
 
 /** A routing config: one projects root and no explicit routes. */
@@ -161,5 +161,35 @@ describe('route rendering', () => {
     })
     assert.match(text, /configured fallback/)
     assert.match(text, /project "typo"/)
+  })
+})
+
+describe('session titles', () => {
+  it('drops the project tag the Workspace already names', () => {
+    assert.equal(titleFromSubject('[dsh-mail-demo] добавь README'), 'добавь README')
+  })
+
+  it('keeps a subject that has no tag', () => {
+    assert.equal(titleFromSubject('  почини   сборку '), 'почини сборку')
+  })
+
+  it('falls back to the raw subject when only the tag was there', () => {
+    assert.equal(titleFromSubject('[dsh-mail-demo]'), '[dsh-mail-demo]')
+  })
+
+  it('clamps a long subject', () => {
+    const title = titleFromSubject('x'.repeat(200)) ?? ''
+    assert.equal(title.length, 80)
+    assert.ok(title.endsWith('…'))
+  })
+
+  it('has no title without a subject', () => {
+    assert.equal(titleFromSubject(undefined), undefined)
+    assert.equal(titleFromSubject('   '), undefined)
+  })
+
+  it('travels with the routing decision', () => {
+    const route = resolveRoute('[dsh-mail-demo] добавь README', config(), deps())
+    assert.equal(route.title, 'добавь README')
   })
 })

@@ -1,6 +1,6 @@
 {
   "name": "dsh-agentmail",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Give a DeepSeek Harness agent its own email inbox, with inbound mail bound to per-thread sessions.",
   "license": "MIT",
   "type": "module",

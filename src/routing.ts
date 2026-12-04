@@ -46,6 +46,8 @@ export interface Route {
   project?: string
   /** What the subject asked for, when it asked for something unresolvable. */
   requested?: string
+  /** Proposed Session title, derived from the subject. */
+  title?: string
   match: RouteMatch
   /** Model-facing explanation of the outcome; absent when nothing surprising happened. */
   note?: string
@@ -153,6 +155,26 @@ export function subjectWord(subject: string | undefined, names: readonly string[
   return undefined
 }
 
+/** Longest Session title accepted from a subject line. */
+const TITLE_LIMIT = 80
+
+/**
+ * Turn a subject line into a Session title.
+ *
+ * The project tag is dropped because the Session already lives in that
+ * Workspace, and a title that repeats the group name wastes the one line the
+ * sidebar has. Everything else is kept, collapsed to one line.
+ * @param subject - the thread subject.
+ * @returns a title of at most {@link TITLE_LIMIT} characters.
+ */
+export function titleFromSubject(subject: string | undefined): string | undefined {
+  if (subject === undefined) return undefined
+  const withoutTags = subject.replace(TAG_PATTERN, ' ').replace(/\s+/g, ' ').trim()
+  const source = withoutTags.length > 0 ? withoutTags : subject.replace(/\s+/g, ' ').trim()
+  if (source.length === 0) return undefined
+  return source.length <= TITLE_LIMIT ? source : `${source.slice(0, TITLE_LIMIT - 1)}…`
+}
+
 /**
  * Decide the working directory for a new thread session.
  *
@@ -171,9 +193,11 @@ export function resolveRoute(
 ): Route {
   const { projectsRoot, defaultProject, cwd, routes } = config.threadSessions
   const root = projectsRoot !== undefined && projectsRoot.length > 0 ? projectsRoot : undefined
+  const title = titleFromSubject(subject)
   const fallback = (requested?: string, note?: string): Route => ({
     cwd,
     match: 'none',
+    ...(title === undefined ? {} : { title }),
     ...(requested === undefined ? {} : { requested }),
     ...(note === undefined ? {} : { note }),
   })
@@ -184,7 +208,7 @@ export function resolveRoute(
     if (match.length === 0 || subject === undefined) continue
     if (!subject.toLowerCase().includes(match.toLowerCase())) continue
     if (deps.isDirectory(entry.cwd)) {
-      return { cwd: entry.cwd, match: 'route', project: match }
+      return { cwd: entry.cwd, match: 'route', project: match, ...(title === undefined ? {} : { title }) }
     }
     return fallback(match, `The route for "${match}" points at ${entry.cwd}, which is not a directory.`)
   }
@@ -192,13 +216,17 @@ export function resolveRoute(
   // 2. A bracketed tag, then the bare name anywhere in the subject.
   for (const candidate of subjectTags(subject)) {
     const directory = projectDirectory(candidate, root, deps)
-    if (directory !== undefined) return { cwd: directory, project: candidate, match: 'tag' }
+    if (directory !== undefined) {
+      return { cwd: directory, project: candidate, match: 'tag', ...(title === undefined ? {} : { title }) }
+    }
   }
   const names = root === undefined ? [] : deps.listProjects(root)
   const word = subjectWord(subject, names)
   if (word !== undefined) {
     const directory = projectDirectory(word, root, deps)
-    if (directory !== undefined) return { cwd: directory, project: word, match: 'word' }
+    if (directory !== undefined) {
+      return { cwd: directory, project: word, match: 'word', ...(title === undefined ? {} : { title }) }
+    }
   }
 
   // 3. Nothing resolved. Prefer the configured default project, then the
@@ -212,6 +240,7 @@ export function resolveRoute(
       cwd: fallbackCwd,
       project: defaultProject,
       match: 'default',
+      ...(title === undefined ? {} : { title }),
       ...(wanted === undefined ? {} : {
         requested: wanted,
         note: `The subject names no project that exists under ${root ?? '(no projectsRoot)'}, so the default project "${defaultProject}" applies.`,

@@ -32,6 +32,8 @@ interface Recorder {
   created: string[]
   /** Working directory each created session was started in. */
   createdCwd: Map<string, string | undefined>
+  /** Title each created session was given. */
+  createdTitle: Map<string, string | undefined>
   resumed: string[]
   disposed: string[]
   persisted: Set<string>
@@ -44,6 +46,7 @@ function recorder(options: { persisted?: string[], createDelayMs?: number } = {}
     agents: new Map(),
     created: [],
     createdCwd: new Map(),
+    createdTitle: new Map(),
     resumed: [],
     disposed: [],
     persisted: new Set(options.persisted ?? []),
@@ -70,10 +73,11 @@ function recorder(options: { persisted?: string[], createDelayMs?: number } = {}
     async exists(sessionId) {
       return state.persisted.has(sessionId)
     },
-    async create(sessionId, cwd) {
+    async create(sessionId, options) {
       if (state.createDelayMs > 0) await new Promise(resolve => setTimeout(resolve, state.createDelayMs))
       state.created.push(sessionId)
-      state.createdCwd.set(sessionId, cwd)
+      state.createdCwd.set(sessionId, options?.cwd)
+      state.createdTitle.set(sessionId, options?.title)
       return own(sessionId)
     },
     async resume(sessionId) {
@@ -346,9 +350,11 @@ describe('project routing', () => {
       cwd: '/projects/dsh-mail-demo',
       project: 'dsh-mail-demo',
       match: 'tag',
+      title: 'добавь README',
     })
 
     assert.equal(state.createdCwd.get('agentmail-thread_1'), '/projects/dsh-mail-demo')
+    assert.equal(state.createdTitle.get('agentmail-thread_1'), 'добавь README')
     assert.equal(result?.project, 'dsh-mail-demo')
     // The directory choice is part of the durable context, before the history.
     assert.deepEqual(state.agents.get('agentmail-thread_1')?.injected, [

@@ -22,6 +22,7 @@ import {
 import { Config, pathsTouch, type LiveSettings } from './config.js'
 import { sweepFollowups } from './followup.js'
 import { EVENT_TYPE, FAILURE_EVENTS, FRAME } from './naming.js'
+import { creationComposition, joinWorkspace, nameSession, resumeSetup } from './compose.js'
 import { renderFailureNotice, renderInboundNotice, renderThread } from './render.js'
 import { resolveRoute } from './routing.js'
 import { superviseSocket, type SupervisedSocket } from './socket.js'
@@ -101,6 +102,10 @@ export function apply(ctx: Context, config: Config): void {
     )
     if (delivery?.branch === 'created' && route.cwd !== undefined) {
       ctx.logger?.info?.(`[dsh-agentmail] thread ${threadId} → ${route.cwd} (${route.match})`)
+    }
+    if (delivery !== undefined && route.title !== undefined) {
+      const agent = ctx.agents.get(SessionId(delivery.sessionId))
+      if (agent !== undefined) nameSession(ctx, agent, route.title)
     }
   }
 
@@ -348,24 +353,43 @@ function sessionPort(ctx: Context, config: Config): SessionPort {
       // message.
       return sessionExists(persistenceRef.current, sessionId)
     },
-    async create(sessionId, cwd) {
+    async create(sessionId, options) {
       const agentOptions = threadAgentOptions(ctx)
+      // A bare `agents.create()` yields an Agent with the default model and no
+      // preset, and the preset is what supplies file/shell/search tools. Compose
+      // it the way the Web UI does, record it in the header, and give the
+      // Session its Workspace and name — otherwise a routed session is a
+      // well-placed agent that cannot touch its own project.
+      const composition = await creationComposition(ctx, config.threadSessions.agentPreset)
+      const cwd = options?.cwd ?? config.threadSessions.cwd ?? process.cwd()
       const handle = await ctx.agents.create({
         sessionId: SessionId(sessionId),
-        // `cwd` is durable session metadata: DSH buckets the session log by it,
-        // and AGENTS.md discovery, the file sandbox and the working-directory
-        // prompt section all read it.
-        meta: { cwd: cwd ?? config.threadSessions.cwd ?? process.cwd() },
+        meta: {
+          // `cwd` is durable session metadata: DSH buckets the session log by
+          // it, and AGENTS.md discovery, the file sandbox and the
+          // working-directory prompt section all read it.
+          cwd,
+          ...(composition.agentPreset === undefined ? {} : { agentPreset: composition.agentPreset }),
+        },
         ...(agentOptions === undefined ? {} : { agentOptions }),
+        setup: composition.setup,
       })
+      await joinWorkspace(ctx, sessionId, cwd)
+      nameSession(ctx, handle.agent, options?.title)
       return toOwned(handle, wrap)
     },
     async resume(sessionId) {
       const agentOptions = threadAgentOptions(ctx)
+      const setup = resumeSetup(ctx)
       const handle = await ctx.agents.resume({
         resumeSessionId: SessionId(sessionId),
         ...(agentOptions === undefined ? {} : { agentOptions }),
+        ...(setup === undefined ? {} : { setup }),
       })
+      // Repair placements written by an older version of this plugin: a mail
+      // Session that predates preset composition has no Workspace membership
+      // either, and both are idempotent.
+      await joinWorkspace(ctx, sessionId, handle.agent.session.header.cwd)
       return toOwned(handle, wrap)
     },
   }

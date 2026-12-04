@@ -58,6 +58,8 @@ export interface Config {
     defaultProject?: string
     /** Operator aliases: any subject containing `match` routes to `cwd`. */
     routes?: { match: string; cwd: string }[]
+    /** Agent preset a new thread session runs; default is the deployment default. */
+    agentPreset?: string
   }
 }
 
@@ -138,6 +140,11 @@ export const Config: Schema<Config> = Schema.object({
     defaultProject: Schema.string().description([
       'Project folder under `projectsRoot` used when the subject names no project.',
       'Without it, such mail uses `cwd`.',
+    ].join(' ')),
+    agentPreset: Schema.string().description([
+      'Agent preset a new thread session runs, such as `standard`.',
+      'Leave it unset to use the deployment default, which is what a person clicking "New Session" gets.',
+      'The preset is what supplies file, shell, and search tools inside the session.',
     ].join(' ')),
     routes: Schema.array(Schema.object({
       match: Schema.string().required().description('Case-insensitive text that must appear in the subject.'),
