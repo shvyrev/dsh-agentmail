@@ -24,7 +24,7 @@ import { sweepFollowups } from './followup.js'
 import { EVENT_TYPE, FAILURE_EVENTS, FRAME } from './naming.js'
 import { creationComposition, joinWorkspace, nameSession, resumeSetup } from './compose.js'
 import { renderFailureNotice, renderInboundNotice, renderThread } from './render.js'
-import { resolveRoute } from './routing.js'
+import { resolveRoute, senderAllowed, sessionFromSubject } from './routing.js'
 import { superviseSocket, type SupervisedSocket } from './socket.js'
 import { ThreadSessionRouter, type InjectableAgent, type OwnedAgent, type SessionPort } from './threads.js'
 
@@ -90,16 +90,40 @@ export function apply(ctx: Context, config: Config): void {
     const threadId = raw.threadId ?? raw.thread_id
     if (threadId === undefined) return
     const message = toRenderable(raw)
+    const text = renderInboundNotice(message, config.maxBodyChars)
+    const wake = settings.wakeIdleAgent()
+
     // Routing is decided from the ONE thing the sender controls, and it only
     // matters for a thread that has no session yet: a resumed session keeps the
     // working directory recorded in its header, so a thread stays in its project.
-    const route = resolveRoute(message.subject, config)
-    const delivery = await router.deliver(
-      threadId,
-      renderInboundNotice(message, config.maxBodyChars),
-      settings.wakeIdleAgent(),
-      route,
-    )
+    //
+    // A session id in the subject outranks any project rule, but it is also the
+    // one way mail can steer a conversation that already has tools, permissions,
+    // and context — so the deployment can restrict who may do it.
+    const addressed = sessionFromSubject(message.subject, config.threadSessions.sessionTag)
+    const permitted = addressed === undefined
+      || senderAllowed(message.from, config.threadSessions.sessionSenders)
+    let route = resolveRoute(message.subject, config, undefined, { allowSession: permitted })
+    if (addressed !== undefined && !permitted) {
+      route = {
+        ...route,
+        session: undefined,
+        note: `The subject addressed session "${addressed}", but ${message.from ?? 'this sender'} may not address sessions by id (threadSessions.sessionSenders). This message went to the thread's own session.`,
+      }
+    }
+
+    const addressedText = route.session === undefined
+      ? text
+      : `This message was addressed to your session by id, not to a project.\n\n${text}`
+
+    let delivery = await router.deliver(threadId, addressedText, wake, route)
+    if (delivery === undefined && route.session !== undefined) {
+      // A typo, or an id copied from another machine. Say so inside the thread's
+      // own session rather than minting an empty conversation under that name.
+      const miss = `Routing note: the subject addressed session "${route.session}", which does not exist on this deployment. This message went to the thread's own session instead.\n\n`
+      route = { ...route, session: undefined, match: 'none' }
+      delivery = await router.deliver(threadId, miss + text, wake, route)
+    }
     if (delivery?.branch === 'created' && route.cwd !== undefined) {
       ctx.logger?.info?.(`[dsh-agentmail] thread ${threadId} → ${route.cwd} (${route.match})`)
     }

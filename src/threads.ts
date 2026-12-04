@@ -131,7 +131,9 @@ export class ThreadSessionRouter {
     route?: Route,
   ): Promise<Delivery | undefined> {
     if (this.disposed) return undefined
-    const sessionId = this.sessionIdFor(threadId)
+    // An addressed session wins over the thread's own: the sender named a
+    // conversation, not a project.
+    const sessionId = route?.session ?? this.sessionIdFor(threadId)
 
     const acquired = await this.acquire(threadId, sessionId, route)
     if (acquired === undefined) return undefined
@@ -202,6 +204,12 @@ export class ThreadSessionRouter {
         this.track(sessionId, owned)
         return { agent: owned.agent, branch: this.branchFor('resumed') }
       }
+
+      // An addressed id that matches no stored session is a typo or a stale
+      // copy. Creating one would mint an empty conversation under a name the
+      // sender thinks already exists, so report the miss instead and let the
+      // caller deliver to the thread's own session.
+      if (route?.session !== undefined) return undefined
 
       // Fresh: AgentMail rebuilds the conversation we never stored. Seeding
       // happens before the first turn, so the agent starts with full history.

@@ -405,3 +405,57 @@ describe('project routing', () => {
     assert.deepEqual(state.agents.get('agentmail-thread_1')?.injected, ['NEW MAIL'])
   })
 })
+
+describe('delivery to an addressed session', () => {
+  it('resumes the addressed session instead of the thread session', async () => {
+    const state = recorder({ persisted: ['session-abc'] })
+    const router = new ThreadSessionRouter({
+      config: config(),
+      sessions: state.port,
+      seedThread: async () => 'HISTORY',
+    })
+
+    const result = await router.deliver('thread_1', 'MAIL', false, {
+      match: 'session',
+      session: 'session-abc',
+      title: 'hello',
+    })
+
+    assert.equal(result?.sessionId, 'session-abc')
+    assert.deepEqual(state.resumed, ['session-abc'])
+    assert.deepEqual(state.created, [])
+    // The seed belongs to a thread session that was never created.
+    assert.deepEqual(state.agents.get('session-abc')?.injected, ['MAIL'])
+  })
+
+  it('uses a live addressed session owned by someone else', async () => {
+    const state = recorder()
+    const live = new FakeAgent()
+    state.live.set('session-abc', live)
+    const router = new ThreadSessionRouter({
+      config: config(),
+      sessions: state.port,
+      seedThread: async () => '',
+    })
+
+    const result = await router.deliver('thread_1', 'MAIL', true, { match: 'session', session: 'session-abc' })
+
+    assert.equal(result?.sessionId, 'session-abc')
+    assert.deepEqual(live.followups, ['MAIL'])
+    assert.deepEqual(state.created, [])
+  })
+
+  it('never mints a session for an id that does not exist', async () => {
+    const state = recorder()
+    const router = new ThreadSessionRouter({
+      config: config(),
+      sessions: state.port,
+      seedThread: async () => 'HISTORY',
+    })
+
+    const result = await router.deliver('thread_1', 'MAIL', false, { match: 'session', session: 'session-typo' })
+
+    assert.equal(result, undefined)
+    assert.deepEqual(state.created, [])
+  })
+})

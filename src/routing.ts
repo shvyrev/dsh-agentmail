@@ -35,6 +35,8 @@ export type RouteMatch =
   | 'word'
   /** `threadSessions.defaultProject` resolved — nothing in the subject did. */
   | 'default'
+  /** The subject addressed an existing session by id. */
+  | 'session'
   /** Nothing named a project, so `threadSessions.cwd` applies. */
   | 'none'
 
@@ -44,6 +46,8 @@ export interface Route {
   cwd?: string
   /** Project folder name, relative to `projectsRoot`. */
   project?: string
+  /** Existing session the subject addressed, when it addressed one. */
+  session?: string
   /** What the subject asked for, when it asked for something unresolvable. */
   requested?: string
   /** Proposed Session title, derived from the subject. */
@@ -155,6 +159,54 @@ export function subjectWord(subject: string | undefined, names: readonly string[
   return undefined
 }
 
+/** A Session id: DSH's own `session-…`, or this plugin's `agentmail-…`. */
+const SESSION_ID = /^(?:session|agentmail)-[A-Za-z0-9][A-Za-z0-9._-]{7,}$/
+
+/**
+ * Read a Session id out of a subject line.
+ *
+ * Two spellings, so a person can use whichever is quicker than copying exactly:
+ * an explicit `[session:<id>]` tag, or the id itself wherever it appears —
+ * `[session-4cf754a6-…]`, or `положи это в session-4cf754a6-…`. Only ids that
+ * start with a known prefix are accepted, which keeps a stray `[draft]` from
+ * being read as an address.
+ * @param subject - the subject line, possibly undefined.
+ * @param enabled - whether the deployment honours session addressing at all.
+ * @returns the addressed session id, or undefined.
+ */
+export function sessionFromSubject(subject: string | undefined, enabled = true): string | undefined {
+  if (!enabled || subject === undefined) return undefined
+  for (const tag of subjectTags(subject)) {
+    const prefixed = tag.startsWith('session:') ? tag.slice('session:'.length).trim() : tag
+    if (SESSION_ID.test(prefixed)) return prefixed
+  }
+  for (const word of subject.split(/[\s,;:()[\]<>"']+/)) {
+    if (SESSION_ID.test(word)) return word
+  }
+  return undefined
+}
+
+/**
+ * Whether a sender may address a session by id.
+ *
+ * Empty allowlist means every sender, matching how `allowedRecipients` treats
+ * an empty list: the operator opted out of the restriction.
+ * @param sender - the From header as received.
+ * @param allowed - addresses or `@domain` suffixes.
+ * @returns whether the sender matches.
+ */
+export function senderAllowed(sender: string | undefined, allowed: readonly string[]): boolean {
+  if (allowed.length === 0) return true
+  if (sender === undefined) return false
+  const address = (/<([^>]+)>/.exec(sender)?.[1] ?? sender).trim().toLowerCase()
+  return allowed.some(entry => {
+    const rule = entry.trim().toLowerCase()
+    if (rule.length === 0) return false
+    if (rule.startsWith('@')) return address.endsWith(rule)
+    return address === rule
+  })
+}
+
 /** Longest Session title accepted from a subject line. */
 const TITLE_LIMIT = 80
 
@@ -190,6 +242,7 @@ export function resolveRoute(
   subject: string | undefined,
   config: Config,
   deps: RouteDeps = nodeRouteDeps,
+  options: { allowSession?: boolean } = {},
 ): Route {
   const { projectsRoot, defaultProject, cwd, routes } = config.threadSessions
   const root = projectsRoot !== undefined && projectsRoot.length > 0 ? projectsRoot : undefined
@@ -201,6 +254,13 @@ export function resolveRoute(
     ...(requested === undefined ? {} : { requested }),
     ...(note === undefined ? {} : { note }),
   })
+
+  // 0. An explicit session id outranks every project rule: the sender is
+  //    writing into a conversation that already has its own directory.
+  const session = sessionFromSubject(subject, options.allowSession)
+  if (session !== undefined) {
+    return { session, match: 'session', ...(title === undefined ? {} : { title }) }
+  }
 
   // 1. Operator aliases win: they are the one mapping a person wrote by hand.
   for (const entry of routes ?? []) {
@@ -275,7 +335,9 @@ export function resolveRoute(
  */
 export function renderRoute(route: Route): string {
   const where = route.cwd ?? '(the harness process directory)'
-  const how = route.match === 'route'
+  const how = route.match === 'session'
+    ? 'is the session the subject addressed'
+    : route.match === 'route'
     ? 'matched a configured route'
     : route.match === 'tag'
       ? 'matched the subject tag'

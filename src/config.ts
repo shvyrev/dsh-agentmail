@@ -60,6 +60,10 @@ export interface Config {
     routes?: { match: string; cwd: string }[]
     /** Agent preset a new thread session runs; default is the deployment default. */
     agentPreset?: string
+    /** Whether a subject may address an existing session by id. */
+    sessionTag: boolean
+    /** Addresses allowed to address a session by id; empty means any sender. */
+    sessionSenders: string[]
   }
 }
 
@@ -141,6 +145,19 @@ export const Config: Schema<Config> = Schema.object({
       'Project folder under `projectsRoot` used when the subject names no project.',
       'Without it, such mail uses `cwd`.',
     ].join(' ')),
+    sessionTag: Schema.boolean().default(true)
+      .description([
+        'Honour a session id in the subject: `[session:<id>]`, or the bare id, delivers the message',
+        'into that existing session instead of creating one for the thread.',
+        'Disable it to guarantee that inbound mail can only ever reach mail-created sessions.',
+      ].join(' ')),
+    sessionSenders: Schema.array(Schema.string()).default([])
+      .description([
+        'Addresses (or `@domain` suffixes) allowed to address a session by id.',
+        'Empty means any sender, which is only safe for an inbox whose mail you control:',
+        'whoever can write to the inbox can otherwise steer a session that already has',
+        'tools, context, and its own permission preset.',
+      ].join(' ')),
     agentPreset: Schema.string().description([
       'Agent preset a new thread session runs, such as `standard`.',
       'Leave it unset to use the deployment default, which is what a person clicking "New Session" gets.',

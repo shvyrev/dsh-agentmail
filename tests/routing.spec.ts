@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { Config } from '../src/config.js'
 import {
-  projectDirectory, renderRoute, resolveRoute, subjectTags, subjectWord, titleFromSubject, type RouteDeps,
+  projectDirectory, renderRoute, resolveRoute, senderAllowed, sessionFromSubject, subjectTags,
+  subjectWord, titleFromSubject, type RouteDeps,
 } from '../src/routing.js'
 
 /** A routing config: one projects root and no explicit routes. */
@@ -191,5 +192,67 @@ describe('session titles', () => {
   it('travels with the routing decision', () => {
     const route = resolveRoute('[dsh-mail-demo] добавь README', config(), deps())
     assert.equal(route.title, 'добавь README')
+  })
+})
+
+describe('addressing an existing session', () => {
+  const id = 'session-4cf754a6-d9a8-4adb-bac5-78f964599313'
+
+  it('reads an explicit session tag', () => {
+    assert.equal(sessionFromSubject(`[session:${id}] вот это`), id)
+  })
+
+  it('reads a bare id used as a word', () => {
+    assert.equal(sessionFromSubject(`положи это в ${id}, пожалуйста`), id)
+  })
+
+  it('reads an id inside a plain bracket', () => {
+    assert.equal(sessionFromSubject(`[${id}] добавь README`), id)
+  })
+
+  it('accepts this plugin own thread session ids', () => {
+    assert.equal(sessionFromSubject('[agentmail-088aec66-76e1-4fc4-aa63-406fd610fc8f] hi'),
+      'agentmail-088aec66-76e1-4fc4-aa63-406fd610fc8f')
+  })
+
+  it('ignores a project tag', () => {
+    assert.equal(sessionFromSubject('[dsh-mail-demo] вот это'), undefined)
+  })
+
+  it('ignores everything when the deployment disables it', () => {
+    assert.equal(sessionFromSubject(`[session:${id}]`, false), undefined)
+  })
+
+  it('outranks project routing', () => {
+    const route = resolveRoute(`[session:${id}] появись в этой сессии`, config(), deps())
+    assert.equal(route.match, 'session')
+    assert.equal(route.session, id)
+    assert.equal(route.cwd, undefined)
+  })
+
+  it('can be suppressed for a sender who may not use it', () => {
+    const route = resolveRoute(`[session:${id}] hi`, config(), deps(), { allowSession: false })
+    assert.equal(route.session, undefined)
+    assert.notEqual(route.match, 'session')
+  })
+})
+
+describe('who may address a session', () => {
+  it('lets anyone in when the allowlist is empty', () => {
+    assert.equal(senderAllowed('AgentMail <a@b.c>', []), true)
+  })
+
+  it('matches an exact address', () => {
+    assert.equal(senderAllowed('AgentMail <S.Shvyrev@agentmail.to>', ['s.shvyrev@agentmail.to']), true)
+    assert.equal(senderAllowed('AgentMail <other@agentmail.to>', ['s.shvyrev@agentmail.to']), false)
+  })
+
+  it('matches a domain suffix', () => {
+    assert.equal(senderAllowed('x <any@agentmail.to>', ['@agentmail.to']), true)
+    assert.equal(senderAllowed('x <any@elsewhere.io>', ['@agentmail.to']), false)
+  })
+
+  it('refuses a missing sender when a list is configured', () => {
+    assert.equal(senderAllowed(undefined, ['@agentmail.to']), false)
   })
 })

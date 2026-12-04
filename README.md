@@ -272,6 +272,33 @@ Rules that keep a typo from becoming damage:
 The same convention works outbound: tell the agent to put `[project]` in the subject of mail it
 sends, so a reply comes back into the same project.
 
+### Writing into a session you already have
+
+A project is not the only address. Any subject may name an **existing session** instead:
+
+```
+[session:session-4cf754a6-d9a8-4adb-bac5-78f964599313] добавь раздел в README
+[session-4cf754a6-d9a8-4adb-bac5-78f964599313] то же самое, короче
+положи это в session-4cf754a6-... — id можно писать и просто словом
+```
+
+The message lands in that session — live sessions receive it immediately, stored
+ones are resumed first — and the thread's project is ignored, because a session
+already has a directory, a preset, and its own permissions. Consequences:
+
+- **A miss is reported, never created.** An id that matches no stored session is
+  a typo or a stale copy; the message goes to the thread's own session with a
+  note saying so, because minting an empty conversation under the addressed name
+  would look like success.
+- **`agentmail-…` ids work too**, so a thread session can be addressed directly.
+- **Addressing is a privilege, not a given.** Whoever can mail the inbox could
+  otherwise steer a conversation that already has tools and context; set
+  `threadSessions.sessionSenders` to an address list (or `@domain` suffixes) to
+  restrict it, or `threadSessions.sessionTag: false` to switch the whole feature
+  off. An empty list, like an empty `allowedRecipients`, means every sender.
+
+
+
 ## Follow-ups: why not `schedule_create`?
 
 Harness Schedule reminders only fire while a session has a **live root Agent**, and the only
@@ -358,6 +385,8 @@ in the patch restarts the plugin.
 | `threadSessions.defaultProject` | — | Folder under `projectsRoot` used when the subject names none |
 | `threadSessions.routes` | `[]` | `[{match, cwd}]` aliases, checked before subject tags |
 | `threadSessions.agentPreset` | deployment default | Preset a new thread session runs |
+| `threadSessions.sessionTag` | `true` | Honour a session id in the subject |
+| `threadSessions.sessionSenders` | `[]` | Who may address a session by id |
 
 ## Implementation notes
 
