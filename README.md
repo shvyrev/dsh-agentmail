@@ -45,13 +45,22 @@ dsh plugin --profile demo add dsh-agentmail   # or: add github:agentmail-to/dsh-
 dsh --profile demo
 ```
 
-Then open **Plugins → dsh-agentmail → Settings** in DSH and paste the API key. The plugin runs
-without a key and starts working the moment one is saved; no YAML edit and no restart. Supplying
-`AGENTMAIL_API_KEY` in the environment still works and seeds the bundle's default configuration.
+No key is needed to install. The plugin runs without one and starts working the moment one is
+saved; no YAML edit and no restart. Supplying `AGENTMAIL_API_KEY` in the environment still works
+and seeds the bundle's default configuration.
 
-### Configure from the plugin card
+### Configuration surfaces
 
-The card renders its own form on the bundle's page in **Plugins → Installed plugins**:
+The same form is reachable three ways, so a missing key never becomes a hunt for settings:
+
+1. **An automatic prompt.** While the plugin is active and no API key exists, the browser half
+   opens a frame-wide dialog with a hidden key field and a Save button. Saving writes the key
+   into all four rows and the prompt closes itself; “Later” hides it for the rest of the browser
+   session (it returns on the next launch while the key is still missing).
+2. **An activation guide.** When the bundle is switched on from **Plugins**, the page shows the
+   same key field inline, with “Open settings” and “Later”.
+3. **The plugin's own page.** **Plugins → dsh-agentmail** renders the full form under the
+   description.
 
 | Field | What saving it does |
 |---|---|
@@ -68,6 +77,23 @@ their `config` blocks in sync by hand. The fields are declared `.volatile()` in 
 schema, which is what lets DSH write them and lets the running plugins pick the new values up
 without an application restart: the inbound transport is stopped and restarted by itself when
 a key or the inbound mode changes.
+
+### Why the UI needs no Harness restart
+
+Two DSH mechanisms, not one:
+
+- **A new browser bundle reaches an open page live.** `dsh-client-modules` recomposes its graph
+  when Loader entries change and `@deepseek-ai/dsh-client-hmr` pushes that graph over the
+  `/plugins/events` SSE stream. The page's `ClientEntries.sync()` then creates a page-local
+  Loader entry for the new package, loads `client.js`, and applies the plugin — so installing or
+  enabling this bundle makes its prompt and settings page appear without `Cmd+Q` and without a
+  page reload.
+- **A new client bundle is only discovered for a bare package row.** `dsh-client-modules`
+  resolves `dsh.client` through `exactPackageSpecifier`, which returns undefined for a subpath;
+  subpath rows are explicitly classified as “not a client row”. That is why `cordis.patch.yml`
+  mounts the first row as `name: dsh-agentmail` (the package root, which registers the tool
+  surface) instead of `dsh-agentmail/tools`. With only subpath rows the browser half never
+  loads and the card shows no form at all.
 
 | Capability | MCP client | This plugin |
 |---|---|---|
@@ -93,14 +119,19 @@ Four independent plugins, so a deployment can drop any one from its own patch la
 
 | Entry | Injects | Role |
 |---|---|---|
-| `dsh-agentmail/tools` | `tools` | The model-facing tool surface |
+| `dsh-agentmail` | `tools` | The model-facing tool surface; also the row that carries the browser half |
 | `dsh-agentmail/identity` | `systemPrompt` | Inbox identity and the untrusted-content rules |
 | `dsh-agentmail/approval` | `tools` | Recipient allowlist + human approval on outbound |
 | `dsh-agentmail/inbound` | `agents` | Inbound mail, thread sessions, follow-up sweep |
 
-The package also ships a browser half (`client.js`, declared as `dsh.client`): it registers the
-AgentMail settings card on the bundle's page in **Plugins**, so the same four rows can be
-configured from the UI instead of from YAML.
+The first row names the package itself, not the `tools` subpath: DSH only discovers a package's
+`dsh.client` browser bundle from a row whose module specifier is a bare package name. Keep that
+row enabled if you want the settings UI and the missing-key prompt — the other three rows stay
+independently droppable.
+
+The browser half (`client.js`, declared as `dsh.client`) registers three surfaces: the form on
+the bundle's page (`plugins.bundle.config`), the automatic missing-key prompt
+(`shell.overlay`), and the post-enable guide (`plugins.bundle.activation`).
 
 ## Tools
 

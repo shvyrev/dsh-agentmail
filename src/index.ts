@@ -6,10 +6,17 @@
  *
  * | entry | role |
  * |---|---|
- * | `dsh-agentmail/tools` | the model-facing tool surface |
+ * | `dsh-agentmail` | the model-facing tool surface (also the browser-half carrier) |
  * | `dsh-agentmail/identity` | inbox identity + untrusted-content rules |
  * | `dsh-agentmail/approval` | recipient allowlist + human approval |
  * | `dsh-agentmail/inbound` | inbound mail, thread sessions, follow-ups |
+ *
+ * The first row names the PACKAGE itself rather than a subpath on purpose:
+ * `@deepseek-ai/dsh-client-modules` only composes a browser bundle for a row
+ * whose module specifier is a bare package name (`exactPackageSpecifier`), so a
+ * bundle made only of subpath rows never gets its `dsh.client` half loaded and
+ * its settings page never appears. The tool surface therefore lives at the
+ * package root and carries the UI.
  *
  * @module dsh-agentmail
  */
@@ -36,4 +43,9 @@ export { superviseSocket, type SupervisedSocket, type Supervisor, type Supervise
 export { findDueFollowups, sweepFollowups, type DueFollowup, type SweepOptions } from './followup.js'
 export { checkAllowlist, type AllowlistVerdict } from './approval.js'
 export { identityText } from './identity.js'
-export { buildTools, OUTBOUND_TOOLS, WRITE_TOOLS, type ThreadSummary } from './tools.js'
+export {
+  // The package root IS the tools plugin, so a Loader row named `dsh-agentmail`
+  // both registers the tool surface and makes the browser half discoverable.
+  apply, inject, name,
+  buildTools, OUTBOUND_TOOLS, WRITE_TOOLS, type ThreadSummary,
+} from './tools.js'

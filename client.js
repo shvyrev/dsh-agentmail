@@ -1,15 +1,26 @@
 /**
- * dsh-agentmail browser half: the AgentMail configuration card on the plugin's
- * page in DSH → Plugins → Installed plugins.
+ * dsh-agentmail browser half: the configuration card, the missing-key prompt,
+ * and the post-enable guide.
  *
- * The page is registered into the Plugins page's `plugins.bundle.config` slot
- * for the `dsh-agentmail` package. DSH renders no generic form of its own for a
- * plugin's Config, and the settings service only accepts writes for fields the
- * schema declares `.volatile()` — which is why the four row namespaces expose
- * exactly the fields edited here. Reads come from the shared settings mirror
- * (`configForms.describe()`), writes are path operations fenced by the
- * namespace revision, and a saved key reaches the running plugins without a
- * remount.
+ * Three surfaces, one writer:
+ * - `plugins.bundle.config` (keyed by the package name) — the full AgentMail form
+ *   on the plugin's page in Plugins → Installed plugins.
+ * - `shell.overlay` — a frame-wide prompt that shows itself while the plugin is
+ *   active but no API key exists, so a new user never has to hunt for settings.
+ *   "Later" hides it for the rest of the browser session.
+ * - `plugins.bundle.activation` — the guidance the Plugins page renders right
+ *   after the bundle is switched on, offering the same key field.
+ *
+ * DSH renders no generic form of its own for a plugin's Config, and the settings
+ * service only accepts writes for fields the schema declares `.volatile()` —
+ * which is why the four row namespaces expose exactly the fields edited here.
+ * Reads come from the shared settings mirror (`configForms.describe()`), writes
+ * are path operations fenced by the namespace revision, and a saved key reaches
+ * the running plugins without a remount.
+ *
+ * This file loads only because the bundle patch mounts the PACKAGE itself
+ * (`name: dsh-agentmail`): dsh-client-modules discovers `dsh.client` on a bare
+ * package specifier and classifies subpath rows as "not a client row".
  *
  * Hand-written in the module-loader format (see the dsh-doc UI plugin
  * template): React comes from the browser module table, so no build step and no
@@ -30,9 +41,6 @@ window.__ModuleLoader__.load({
       approval: 'agentmail-approval',
       inbound: 'agentmail-inbound',
     }
-
-    /** The row whose config carries the fields this page edits first. */
-    const PRIMARY = ROW.tools
 
     const en = {
       title: 'AgentMail',
@@ -61,6 +69,15 @@ window.__ModuleLoader__.load({
       failed: 'The Host refused the change. Open the plugin rows for details.',
       unavailable: 'This plugin is not running, so it has no editable configuration. Turn it on first.',
       loading: 'Loading configuration…',
+      promptTitle: 'AgentMail needs an API key',
+      promptIntro:
+        'The AgentMail plugin is on and waiting. Paste your API key to start sending and'
+        + ' receiving mail — nothing leaves the machine until you do.',
+      promptFailed: 'The Host refused the key. Check it and try again.',
+      promptLater: 'Later',
+      activationTitle: 'AgentMail is on — one step left',
+      activationIntro: 'Paste the AgentMail API key to start. Everything else can stay default.',
+      activationOpen: 'Open settings',
     }
 
     const ru = {
@@ -90,6 +107,15 @@ window.__ModuleLoader__.load({
       failed: 'Хост отклонил изменение. Подробности — на странице строки плагина.',
       unavailable: 'Плагин не запущен, поэтому настраивать нечего. Сначала включите его.',
       loading: 'Загрузка настроек…',
+      promptTitle: 'AgentMail ждёт API-ключ',
+      promptIntro:
+        'Плагин AgentMail включён и ждёт ключ. Вставьте API-ключ, чтобы начать отправлять'
+        + ' и получать письма — до этого ничего не уходит.',
+      promptFailed: 'Хост отклонил ключ. Проверьте его и повторите.',
+      promptLater: 'Позже',
+      activationTitle: 'AgentMail включён — остался один шаг',
+      activationIntro: 'Вставьте API-ключ AgentMail, чтобы начать. Остальные настройки можно оставить по умолчанию.',
+      activationOpen: 'Открыть настройки',
     }
 
     const styles = {
@@ -154,6 +180,57 @@ window.__ModuleLoader__.load({
         color: 'var(--dsw-alias-state-warn-primary, rgb(245 158 11))',
         background: 'var(--dsw-static-amber-500-a12, rgb(245 158 11 / 12%))',
       },
+      // The overlay layer is click-through: the backdrop opts back in so the
+      // prompt behaves like a real modal and the app underneath is not clicked.
+      backdrop: {
+        position: 'fixed',
+        inset: 0,
+        zIndex: 60,
+        pointerEvents: 'auto',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: '24px',
+        background: 'rgb(0 0 0 / 45%)',
+      },
+      dialog: {
+        boxSizing: 'border-box',
+        width: 'min(460px, 100%)',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '10px',
+        padding: '20px',
+        borderRadius: 'var(--dsw-radius-lg, 16px)',
+        border: '1px solid var(--dsw-alias-border-l2, rgb(212 212 212))',
+        background: 'var(--dsw-alias-bg-layer-1, #ffffff)',
+        color: 'var(--dsw-alias-label-primary, inherit)',
+        boxShadow: '0 18px 48px rgb(0 0 0 / 28%)',
+        fontFamily: 'var(--dsw-font-family, inherit)',
+      },
+      dialogTitle: { margin: 0, fontSize: '16px', fontWeight: 600 },
+      dialogActions: { display: 'flex', gap: '8px', justifyContent: 'flex-end', flexWrap: 'wrap', marginTop: '4px' },
+      secondary: {
+        padding: '7px 12px',
+        fontSize: '13px',
+        color: 'var(--dsw-alias-label-secondary, inherit)',
+        background: 'transparent',
+        border: '1px solid var(--dsw-alias-border-l2, rgb(212 212 212))',
+        borderRadius: 'var(--dsw-radius-sm, 8px)',
+        cursor: 'pointer',
+        fontFamily: 'inherit',
+      },
+      error: { margin: 0, fontSize: '12px', lineHeight: 1.4, color: 'var(--dsw-alias-state-error-primary, #d33)' },
+      banner: {
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '10px',
+        padding: '14px',
+        border: '1px solid var(--dsw-alias-border-l2, rgb(212 212 212))',
+        borderRadius: 'var(--dsw-radius-lg, 12px)',
+        background: 'var(--dsw-alias-bg-layer-2, rgb(245 245 245))',
+        color: 'var(--dsw-alias-label-primary, inherit)',
+        fontFamily: 'var(--dsw-font-family, inherit)',
+      },
     }
 
     /** Re-render whenever any observed settings face changes. */
@@ -196,6 +273,64 @@ window.__ModuleLoader__.load({
       return secrets.some(secret => secret.path.length === 1 && secret.path[0] === 'apiKey' && secret.set === true)
     }
 
+    /** The AgentMail forms, in the order the page reads them. */
+    function allForms(forms) {
+      return [forms.tools, forms.identity, forms.approval, forms.inbound]
+    }
+
+    /** Whether ANY served namespace already holds an API key. */
+    function apiKeyConfigured(mirror) {
+      return secretIsSet(mirror, ROW.tools)
+        || secretIsSet(mirror, ROW.inbound)
+        || secretIsSet(mirror, ROW.identity)
+    }
+
+    /** Namespaces the Host serves and accepts writes for right now. */
+    function writableForms(forms) {
+      return allForms(forms).filter((form) => {
+        const snapshot = form.getSnapshot()
+        return snapshot.status === 'ready' && snapshot.writable === true
+      })
+    }
+
+    /**
+     * Save one API key into every served namespace so all four rows pick it up.
+     * @returns how many namespaces accepted the write.
+     */
+    async function saveApiKey(forms, key) {
+      const targets = writableForms(forms)
+      if (targets.length === 0) throw new Error('no writable AgentMail namespace is served')
+      let accepted = 0
+      for (const form of targets) {
+        const snapshot = form.getSnapshot()
+        const ok = await form.mutate([{ op: 'set', path: ['apiKey'], value: key }], snapshot.revision)
+        if (ok) accepted += 1
+      }
+      if (accepted === 0) throw new Error('the Host refused the API key')
+      return accepted
+    }
+
+    /** The browser-session flag behind the prompt's "Later" button. */
+    const PROMPT_DISMISSED = 'dsh-agentmail:key-prompt-dismissed'
+
+    /** Read the dismiss flag; storage can be unavailable (private mode, SSR tests). */
+    function promptDismissed() {
+      try {
+        return globalThis.sessionStorage?.getItem(PROMPT_DISMISSED) === '1'
+      } catch (_error) {
+        return false
+      }
+    }
+
+    /** Hide the prompt for the rest of this browser session. */
+    function rememberDismissed() {
+      try {
+        globalThis.sessionStorage?.setItem(PROMPT_DISMISSED, '1')
+      } catch (_error) {
+        // Storage is optional: without it the prompt simply returns on reload.
+      }
+    }
+
     /** One labelled control with an optional hint. */
     function field(label, control, hint) {
       return React.createElement(
@@ -204,6 +339,166 @@ window.__ModuleLoader__.load({
         React.createElement('label', { style: styles.label }, label),
         control,
         hint === undefined ? null : React.createElement('span', { style: styles.hint }, hint),
+      )
+    }
+
+    /**
+     * The frame-wide prompt: shown while the plugin is active but no API key is
+     * configured. Saving writes the key into every served row; the prompt hides
+     * itself once the settings mirror reports the secret as set.
+     */
+    function AgentMailKeyPrompt(props) {
+      const { t, forms, mirror } = props
+      const faces = React.useMemo(() => allForms(forms).concat([mirror]), [forms, mirror])
+      useLiveFaces(faces)
+      const [dismissed, setDismissed] = React.useState(promptDismissed)
+      const [key, setKey] = React.useState('')
+      const [busy, setBusy] = React.useState(false)
+      const [failed, setFailed] = React.useState(false)
+
+      if (dismissed || apiKeyConfigured(mirror) || firstReady(forms) === undefined) return null
+
+      const submit = async () => {
+        const trimmed = key.trim()
+        if (trimmed.length === 0) return
+        setBusy(true)
+        setFailed(false)
+        try {
+          await saveApiKey(forms, trimmed)
+          setKey('')
+        } catch (_error) {
+          setFailed(true)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      return React.createElement(
+        'div',
+        { style: styles.backdrop, 'data-agentmail-prompt': '' },
+        React.createElement(
+          'div',
+          { style: styles.dialog, role: 'dialog', 'aria-modal': 'true', 'aria-label': t('promptTitle') },
+          React.createElement('h3', { style: styles.dialogTitle }, t('promptTitle')),
+          React.createElement('p', { style: styles.intro }, t('promptIntro')),
+          React.createElement('label', { style: styles.label }, t('apiKey')),
+          React.createElement('input', {
+            type: 'password',
+            autoComplete: 'new-password',
+            spellCheck: false,
+            autoFocus: true,
+            placeholder: 'am_…',
+            value: key,
+            style: styles.input,
+            onChange: (event) => { setKey(event.target.value) },
+            onKeyDown: (event) => {
+              if (event.key === 'Enter') void submit()
+            },
+          }),
+          React.createElement('span', { style: styles.hint }, t('apiKeyHint')),
+          failed ? React.createElement('p', { style: styles.error, role: 'alert' }, t('promptFailed')) : null,
+          React.createElement(
+            'div',
+            { style: styles.dialogActions },
+            React.createElement(
+              'button',
+              {
+                type: 'button',
+                style: styles.secondary,
+                onClick: () => { rememberDismissed(); setDismissed(true) },
+              },
+              t('promptLater'),
+            ),
+            React.createElement(
+              'button',
+              {
+                type: 'button',
+                style: styles.button,
+                disabled: busy || key.trim().length === 0,
+                onClick: () => { void submit() },
+              },
+              busy ? t('saving') : t('save'),
+            ),
+          ),
+        ),
+      )
+    }
+
+    /**
+     * Guidance after the bundle is switched on: the same key field, inline on the
+     * Plugins page, so enabling the plugin ends in a working configuration.
+     */
+    function AgentMailActivation(props) {
+      const { t, forms, mirror, packageName, onDismiss, onOpenDetails } = props
+      const faces = React.useMemo(() => allForms(forms).concat([mirror]), [forms, mirror])
+      useLiveFaces(faces)
+      const [key, setKey] = React.useState('')
+      const [busy, setBusy] = React.useState(false)
+      const [failed, setFailed] = React.useState(false)
+
+      if (packageName !== 'dsh-agentmail') return null
+      if (apiKeyConfigured(mirror) || writableForms(forms).length === 0) return null
+
+      const submit = async () => {
+        const trimmed = key.trim()
+        if (trimmed.length === 0) return
+        setBusy(true)
+        setFailed(false)
+        try {
+          await saveApiKey(forms, trimmed)
+          setKey('')
+          if (typeof onDismiss === 'function') onDismiss()
+        } catch (_error) {
+          setFailed(true)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      return React.createElement(
+        'section',
+        { style: styles.banner, 'data-agentmail-activation': '' },
+        React.createElement('h4', { style: styles.title }, t('activationTitle')),
+        React.createElement('p', { style: styles.intro }, t('activationIntro')),
+        React.createElement('label', { style: styles.label }, t('apiKey')),
+        React.createElement('input', {
+          type: 'password',
+          autoComplete: 'new-password',
+          spellCheck: false,
+          placeholder: 'am_…',
+          value: key,
+          style: styles.input,
+          onChange: (event) => { setKey(event.target.value) },
+          onKeyDown: (event) => {
+            if (event.key === 'Enter') void submit()
+          },
+        }),
+        React.createElement('span', { style: styles.hint }, t('apiKeyHint')),
+        failed ? React.createElement('p', { style: styles.error, role: 'alert' }, t('promptFailed')) : null,
+        React.createElement(
+          'div',
+          { style: styles.dialogActions },
+          typeof onDismiss === 'function'
+            ? React.createElement('button', { type: 'button', style: styles.secondary, onClick: onDismiss }, t('promptLater'))
+            : null,
+          typeof onOpenDetails === 'function'
+            ? React.createElement('button', {
+                type: 'button',
+                style: styles.secondary,
+                onClick: () => { if (typeof onDismiss === 'function') onDismiss(); onOpenDetails() },
+              }, t('activationOpen'))
+            : null,
+          React.createElement(
+            'button',
+            {
+              type: 'button',
+              style: styles.button,
+              disabled: busy || key.trim().length === 0,
+              onClick: () => { void submit() },
+            },
+            busy ? t('saving') : t('save'),
+          ),
+        ),
       )
     }
 
@@ -231,7 +526,7 @@ window.__ModuleLoader__.load({
         return React.createElement('p', { style: styles.hint }, t('unavailable'))
       }
 
-      const planTargets = [forms.tools, forms.identity, forms.approval, forms.inbound]
+      const planTargets = allForms(forms)
       const current = draft === null ? draftOf(primary.value || {}) : draft
       const set = (key, value) => {
         setDraft({ ...current, [key]: value })
@@ -285,8 +580,7 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const configured = secretIsSet(mirror, ROW.tools) || secretIsSet(mirror, ROW.inbound)
-        || secretIsSet(mirror, ROW.identity)
+      const configured = apiKeyConfigured(mirror)
       const writable = planTargets.some(form => {
         const snapshot = form.getSnapshot()
         return snapshot.status === 'ready' && snapshot.writable === true
@@ -432,6 +726,21 @@ window.__ModuleLoader__.load({
           locale: NS,
           inject: () => ({ t, forms, mirror }),
         }, AgentMailSettingsPage)), 'agentmail: settings page')
+        // The prompt is frame-wide and shows itself; the activation banner is
+        // the guidance the Plugins page renders right after enabling the bundle.
+        ctx.effect(() => ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+          name: 'shell.overlay',
+          id: 'agentmail-key-prompt',
+          order: 10,
+          locale: NS,
+          inject: () => ({ t, forms, mirror }),
+        }, AgentMailKeyPrompt)), 'agentmail: key prompt')
+        ctx.effect(() => ctx.slots.inject('plugins.bundle.activation', () => ctx.slots.register({
+          name: 'plugins.bundle.activation',
+          key: 'dsh-agentmail',
+          locale: NS,
+          inject: () => ({ t, forms, mirror }),
+        }, AgentMailActivation)), 'agentmail: activation prompt')
       },
     }
   },

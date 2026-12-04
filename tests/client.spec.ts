@@ -169,6 +169,19 @@ function renderPage(registration: Registration, options: {
   return renderToStaticMarkup(createElement(entry.component as never, { view: 'page', ...props }))
 }
 
+/** Render one registered slot component with its injected props plus extras. */
+function renderSlot(registration: Registration, slot: string, extras: Record<string, unknown>, options: {
+  forms?: Partial<Record<string, FakeForm>>
+  mirror?: FakeMirror
+} = {}): string {
+  const mounted = mount(registration, options)
+  const entry = mounted.registrations.find(row => row.options['name'] === slot)
+  assert.ok(entry, `the bundle must register the ${slot} slot`)
+  const inject = entry.options['inject'] as (() => Record<string, unknown>) | undefined
+  const props = inject === undefined ? {} : inject()
+  return renderToStaticMarkup(createElement(entry.component as never, { ...extras, ...props }))
+}
+
 describe('browser bundle', () => {
   it('registers one module under the package name', async () => {
     const registration = await loadBundle()
@@ -190,6 +203,18 @@ describe('browser bundle', () => {
     assert.ok(page)
     assert.equal(page.options['key'], 'dsh-agentmail')
     assert.equal(page.options['locale'], 'plugin.dshAgentmail')
+  })
+
+  it('registers the frame-wide key prompt and the post-enable guide', async () => {
+    const registration = await loadBundle()
+    const mounted = mount(registration)
+    const prompt = mounted.registrations.find(row => row.options['name'] === 'shell.overlay')
+    assert.ok(prompt, 'the missing-key prompt must register into shell.overlay')
+    assert.equal(prompt.options['id'], 'agentmail-key-prompt')
+    assert.equal(prompt.options['locale'], 'plugin.dshAgentmail')
+    const activation = mounted.registrations.find(row => row.options['name'] === 'plugins.bundle.activation')
+    assert.ok(activation, 'the activation guide must register into plugins.bundle.activation')
+    assert.equal(activation.options['key'], 'dsh-agentmail')
   })
 
   it('ships English and Russian dictionaries', async () => {
@@ -257,5 +282,82 @@ describe('settings page rendering', () => {
       forms: Object.fromEntries(ROWS.map(ns => [ns, form({ status: 'loading', writable: false })])),
     })
     assert.match(html, /loading/)
+  })
+})
+
+describe('automatic missing-key prompt', () => {
+  it('renders a modal with a hidden key field and a save button while no key is set', async () => {
+    const registration = await loadBundle()
+    const html = renderSlot(registration, 'shell.overlay', {}, { mirror: mirror(false) })
+    assert.match(html, /data-agentmail-prompt/)
+    assert.match(html, /type="password"/)
+    assert.match(html, /role="dialog"/)
+    assert.match(html, /apiKeyHint/)
+    assert.match(html, /promptLater/)
+  })
+
+  it('disappears as soon as the Host reports the secret as set', async () => {
+    const registration = await loadBundle()
+    const html = renderSlot(registration, 'shell.overlay', {}, { mirror: mirror(true) })
+    assert.doesNotMatch(html, /data-agentmail-prompt/)
+  })
+
+  it('stays out of the way while the plugin is not running', async () => {
+    const registration = await loadBundle()
+    const html = renderSlot(registration, 'shell.overlay', {}, {
+      mirror: mirror(false),
+      forms: Object.fromEntries(ROWS.map(ns => [ns, form({ status: 'unavailable', writable: false })])),
+    })
+    assert.doesNotMatch(html, /data-agentmail-prompt/)
+  })
+})
+
+describe('post-enable guide', () => {
+  it('offers the key field right after the bundle is switched on', async () => {
+    const registration = await loadBundle()
+    const html = renderSlot(registration, 'plugins.bundle.activation', {
+      packageName: 'dsh-agentmail',
+      onDismiss: () => {},
+      onOpenDetails: () => {},
+    }, { mirror: mirror(false) })
+    assert.match(html, /data-agentmail-activation/)
+    assert.match(html, /type="password"/)
+    assert.match(html, /activationOpen/)
+  })
+
+  it('renders nothing for another bundle or a configured key', async () => {
+    const registration = await loadBundle()
+    const other = renderSlot(registration, 'plugins.bundle.activation', { packageName: 'other-plugin' }, { mirror: mirror(false) })
+    assert.doesNotMatch(other, /data-agentmail-activation/)
+    const configured = renderSlot(registration, 'plugins.bundle.activation', { packageName: 'dsh-agentmail' }, { mirror: mirror(true) })
+    assert.doesNotMatch(configured, /data-agentmail-activation/)
+  })
+})
+
+describe('client discovery', () => {
+  it('mounts the package itself, which is what makes dsh.client discoverable', async () => {
+    // dsh-client-modules resolves a package's browser bundle only from a Loader
+    // row whose specifier is a bare package name; a subpath row is classified as
+    // "not a client row" and its `dsh.client` half never loads. A bundle made
+    // only of `dsh-agentmail/...` rows would therefore show no settings UI.
+    const patch = await readFile(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
+    assert.match(patch, /^\s*name:\s*dsh-agentmail\s*$/m, 'one row must name the package itself')
+
+    const root = await import('../src/index.js') as { apply?: unknown, inject?: unknown }
+    assert.equal(typeof root.apply, 'function', 'the package root must export the plugin apply')
+    assert.deepEqual(root.inject, ['tools'], 'the root row registers the tool surface')
+  })
+
+  it('declares the browser bundle in the manifest', async () => {
+    const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')) as {
+      exports?: Record<string, string>
+      files?: string[]
+      dsh?: { client?: { platform?: string, inject?: string[] } }
+    }
+    assert.equal(manifest.exports?.['./client'], './client.js')
+    assert.ok(manifest.files?.includes('client.js'), 'the packed bundle must ship client.js')
+    assert.equal(manifest.dsh?.client?.platform, 'web')
+    assert.ok(manifest.dsh?.client?.inject?.includes('@deepseek-ai/dsh-client-ui-settings'))
+    assert.ok(manifest.dsh?.client?.inject?.includes('@deepseek-ai/dsh-client-ui-plugin-manager'))
   })
 })
