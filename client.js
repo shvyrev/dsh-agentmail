@@ -251,15 +251,34 @@ window.__ModuleLoader__.load({
       return undefined
     }
 
-    /** The editable draft derived from one served section. */
-    function draftOf(value) {
-      const inbound = value.inbound || {}
+    /** The served value of one namespace, or undefined while it is not served. */
+    function valueOf(form) {
+      const snapshot = form.getSnapshot()
+      return snapshot.status === 'ready' ? (snapshot.value || {}) : undefined
+    }
+
+    /**
+     * The editable draft, read field by field from the namespace that OWNS it.
+     *
+     * The four rows carry the same schema but the form saves each group of
+     * fields only to the rows that use it — connection to `agentmail-tools`,
+     * policy to `agentmail-approval` (and `identity`), the transport switch to
+     * `agentmail-inbound`. Reading everything from one row made saved toggles
+     * snap back to their defaults and made the next save overwrite the real
+     * choice, so each field is read from its own row.
+     * @param forms - the four settings namespaces.
+     */
+    function draftOf(forms) {
+      const connection = valueOf(forms.tools) || valueOf(forms.identity) || valueOf(forms.inbound) || {}
+      const policy = valueOf(forms.approval) || valueOf(forms.identity) || {}
+      const watch = valueOf(forms.inbound) || {}
+      const inbound = watch.inbound || {}
       return {
         apiKey: '',
-        inboxId: typeof value.inboxId === 'string' ? value.inboxId : '',
-        autoCreateInbox: value.autoCreateInbox !== false,
-        requireApprovalForSend: value.requireApprovalForSend !== false,
-        allowedRecipients: Array.isArray(value.allowedRecipients) ? value.allowedRecipients.join('\n') : '',
+        inboxId: typeof connection.inboxId === 'string' ? connection.inboxId : '',
+        autoCreateInbox: connection.autoCreateInbox !== false,
+        requireApprovalForSend: policy.requireApprovalForSend !== false,
+        allowedRecipients: Array.isArray(policy.allowedRecipients) ? policy.allowedRecipients.join('\n') : '',
         mode: typeof inbound.mode === 'string' ? inbound.mode : 'websocket',
         wakeIdleAgent: inbound.wakeIdleAgent === true,
       }
@@ -580,7 +599,7 @@ window.__ModuleLoader__.load({
       }
 
       const planTargets = allForms(forms)
-      const current = draft === null ? draftOf(primary.value || {}) : draft
+      const current = draft === null ? draftOf(forms) : draft
       const set = (key, value) => {
         setDraft({ ...current, [key]: value })
       }
@@ -681,6 +700,7 @@ window.__ModuleLoader__.load({
           { style: styles.checkRow },
           React.createElement('input', {
             type: 'checkbox',
+            'data-field': 'autoCreateInbox',
             checked: current.autoCreateInbox,
             onChange: event => { set('autoCreateInbox', event.target.checked) },
           }),
@@ -691,6 +711,7 @@ window.__ModuleLoader__.load({
           { style: styles.checkRow },
           React.createElement('input', {
             type: 'checkbox',
+            'data-field': 'requireApprovalForSend',
             checked: current.requireApprovalForSend,
             onChange: event => { set('requireApprovalForSend', event.target.checked) },
           }),
@@ -713,6 +734,7 @@ window.__ModuleLoader__.load({
             'select',
             {
               value: current.mode,
+              'data-field': 'inboundMode',
               style: styles.input,
               onChange: event => { set('mode', event.target.value) },
             },
@@ -726,6 +748,7 @@ window.__ModuleLoader__.load({
           { style: styles.checkRow },
           React.createElement('input', {
             type: 'checkbox',
+            'data-field': 'wakeIdleAgent',
             checked: current.wakeIdleAgent,
             onChange: event => { set('wakeIdleAgent', event.target.checked) },
           }),

@@ -227,6 +227,13 @@ function renderPage(registration: Registration, options: {
   return renderToStaticMarkup(createElement(entry.component as never, { view: 'page', ...props }))
 }
 
+/** The rendered input/select tag carrying one data-field marker. */
+function fieldTag(html: string, field: string): string {
+  const match = html.match(new RegExp(`<(?:input|select)[^>]*data-field="${field}"[^>]*>`))
+  assert.ok(match, `no control rendered for ${field}`)
+  return match[0]
+}
+
 /** Render one registered slot component with its injected props plus extras. */
 function renderSlot(registration: Registration, slot: string, extras: Record<string, unknown>, options: {
   forms?: Partial<Record<string, FakeForm>>
@@ -311,18 +318,71 @@ describe('settings page rendering', () => {
           status: 'ready',
           writable: true,
           revision: 3,
-          value: {
-            inboxId: 'agent@acme.com',
-            autoCreateInbox: false,
-            requireApprovalForSend: false,
-            allowedRecipients: ['@acme.com'],
-            inbound: { mode: 'poll', wakeIdleAgent: true },
-          },
+          value: { inboxId: 'agent@acme.com', autoCreateInbox: false },
+        }),
+        'agentmail-approval': form({
+          status: 'ready',
+          writable: true,
+          value: { requireApprovalForSend: false, allowedRecipients: ['@acme.com'] },
+        }),
+        'agentmail-inbound': form({
+          status: 'ready',
+          writable: true,
+          value: { inbound: { mode: 'poll', wakeIdleAgent: true } },
         }),
       },
     })
     assert.match(html, /value="agent@acme.com"/)
     assert.match(html, /@acme\.com/)
+    assert.doesNotMatch(fieldTag(html, 'requireApprovalForSend'), /checked/)
+    assert.match(fieldTag(html, 'wakeIdleAgent'), /checked/)
+  })
+
+  it('does not snap a saved toggle back to its default', async () => {
+    // The form writes policy to the approval row and the transport switch to the
+    // inbound row, so reading both from the tools row showed their defaults and
+    // the next save overwrote the user's choice.
+    const registration = await loadBundle()
+    const html = renderPage(registration, {
+      forms: {
+        'agentmail-tools': form({
+          status: 'ready',
+          writable: true,
+          value: { inboxId: 'dsh@agentmail.to', autoCreateInbox: true },
+        }),
+        'agentmail-approval': form({
+          status: 'ready',
+          writable: true,
+          value: { requireApprovalForSend: false, allowedRecipients: [] },
+        }),
+        'agentmail-inbound': form({
+          status: 'ready',
+          writable: true,
+          value: { inbound: { mode: 'websocket', wakeIdleAgent: true } },
+        }),
+      },
+    })
+    assert.match(fieldTag(html, 'autoCreateInbox'), /checked/)
+    assert.doesNotMatch(fieldTag(html, 'requireApprovalForSend'), /checked/, 'approval off must stay off')
+    assert.match(fieldTag(html, 'wakeIdleAgent'), /checked/, 'wake on must stay on')
+  })
+
+  it('falls back to the identity row when the approval row is not served', async () => {
+    const registration = await loadBundle()
+    const html = renderPage(registration, {
+      forms: {
+        'agentmail-tools': form({ status: 'ready', writable: true, value: { inboxId: 'a@b.c' } }),
+        'agentmail-identity': form({
+          status: 'ready',
+          writable: true,
+          value: { requireApprovalForSend: false, allowedRecipients: [] },
+        }),
+        'agentmail-approval': form({ status: 'unavailable', writable: false }),
+        'agentmail-inbound': form({ status: 'unavailable', writable: false }),
+      },
+    })
+    assert.doesNotMatch(fieldTag(html, 'requireApprovalForSend'), /checked/)
+    assert.doesNotMatch(fieldTag(html, 'wakeIdleAgent'), /checked/)
   })
 
   it('explains an inactive plugin instead of rendering a dead form', async () => {
