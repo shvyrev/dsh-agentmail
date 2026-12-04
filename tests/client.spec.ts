@@ -39,6 +39,33 @@ interface FakeContext {
     inject(name: string, callback: () => unknown): () => void
     register(options: Record<string, unknown>, component: unknown): () => void
   }
+  remote: FakeRemote
+}
+
+/** One namespace view the settings remote answers with. */
+interface FakeNamespaceView {
+  ns: string
+  autoGenerate: boolean
+  schema: Record<string, unknown>
+  value: Record<string, unknown>
+  applies: 'live'
+  secrets: { path: string[], set: boolean }[]
+  revision: number
+}
+
+/** The `remote.settings` namespace the bundle writes through. */
+interface FakeRemote {
+  ok: boolean
+  settings: {
+    describe(): Promise<
+      | { ok: true, value: { writable: boolean, hasDocument: boolean, namespaces: FakeNamespaceView[] } }
+      | { ok: false, error: { message: string } }
+    >
+    mutate(ns: string, ops: unknown[], revision?: number): Promise<
+      | { ok: true, value: FakeNamespaceView }
+      | { ok: false, error: { message: string } }
+    >
+  }
 }
 
 /** One namespace section the page renders. */
@@ -61,6 +88,7 @@ interface FakeForm {
 interface FakeMirror {
   getSnapshot(): { view?: { namespaces: { ns: string, secrets?: { path: string[], set: boolean }[] }[] } }
   subscribe(listener: () => void): () => void
+  acceptView(view: FakeNamespaceView): void
 }
 
 /** The row ids the page edits, in the order the bundle declares them. */
@@ -103,6 +131,7 @@ function mirror(apiKeySet: boolean): FakeMirror {
       },
     }),
     subscribe: () => () => {},
+    acceptView: () => {},
   }
 }
 
@@ -110,16 +139,32 @@ function mirror(apiKeySet: boolean): FakeMirror {
 function mount(registration: Registration, options: {
   forms?: Partial<Record<string, FakeForm>>
   mirror?: FakeMirror
+  remote?: FakeRemote
+  mutate?: (ns: string, ops: unknown[], revision?: number) => Promise<
+    | { ok: true, value: FakeNamespaceView }
+    | { ok: false, error: { message: string } }
+  >
 } = {}): {
   ctx: FakeContext
   namespaces: string[]
   registrations: { options: Record<string, unknown>, component: unknown }[]
   dictionaries: Record<string, unknown>[]
+  writes: { ns: string, ops: unknown[], revision?: number }[]
 } {
   const namespaces: string[] = []
   const registrations: { options: Record<string, unknown>, component: unknown }[] = []
   const dictionaries: Record<string, unknown>[] = []
+  const writes: { ns: string, ops: unknown[], revision?: number }[] = []
   const shared = mirror(true)
+  const view = (ns: string, revision = 2): FakeNamespaceView => ({
+    ns,
+    autoGenerate: true,
+    schema: {},
+    value: {},
+    applies: 'live',
+    secrets: [{ path: ['apiKey'], set: true }],
+    revision,
+  })
   const ctx: FakeContext = {
     effect(callback) {
       const disposer = callback()
@@ -147,12 +192,25 @@ function mount(registration: Registration, options: {
         return () => {}
       },
     },
+    remote: options.remote ?? {
+      ok: true,
+      settings: {
+        async describe() {
+          return { ok: true, value: { writable: true, hasDocument: true, namespaces: ROWS.map(ns => view(ns)) } }
+        },
+        async mutate(ns, ops, revision) {
+          writes.push({ ns, ops, revision })
+          if (options.mutate !== undefined) return options.mutate(ns, ops, revision)
+          return { ok: true, value: view(ns, 3) }
+        },
+      },
+    },
   }
   registration.factory(name => {
     assert.equal(name, 'react')
     return React
   }).apply(ctx)
-  return { ctx, namespaces, registrations, dictionaries }
+  return { ctx, namespaces, registrations, dictionaries, writes }
 }
 
 /** Render the registered page component with the props its registration injects. */
@@ -192,7 +250,7 @@ describe('browser bundle', () => {
   it('injects the services the page needs', async () => {
     const registration = await loadBundle()
     const face = registration.factory(() => React)
-    assert.deepEqual(face.inject, ['slots', 'locale', 'configForms'])
+    assert.deepEqual(face.inject, ['slots', 'locale', 'configForms', 'remote', 'remote.settings'])
   })
 
   it('registers the page on the bundle slot and reads all four row namespaces', async () => {
@@ -359,5 +417,80 @@ describe('client discovery', () => {
     assert.equal(manifest.dsh?.client?.platform, 'web')
     assert.ok(manifest.dsh?.client?.inject?.includes('@deepseek-ai/dsh-client-ui-settings'))
     assert.ok(manifest.dsh?.client?.inject?.includes('@deepseek-ai/dsh-client-ui-plugin-manager'))
+  })
+})
+
+describe('settings writer', () => {
+  /** The writer the bundle's slots inject, for direct unit tests. */
+  async function writerFor(options: Parameters<typeof mount>[1] = {}, registered = 0): Promise<{
+    writer: { freshRevisions(): Promise<Map<string, number>>, write(ns: string, ops: unknown[], revisions: Map<string, number>): Promise<boolean> }
+    writes: { ns: string, ops: unknown[], revision?: number }[]
+  }> {
+    const registration = await loadBundle()
+    const mounted = mount(registration, options)
+    const entry = mounted.registrations.find(row => row.options['name'] === 'plugins.bundle.config')
+    assert.ok(entry)
+    const inject = entry.options['inject'] as () => Record<string, unknown>
+    const writer = inject()['writer'] as {
+      freshRevisions(): Promise<Map<string, number>>
+      write(ns: string, ops: unknown[], revisions: Map<string, number>): Promise<boolean>
+    }
+    assert.ok(writer, 'the slots must inject the settings writer')
+    return { writer, writes: mounted.writes }
+  }
+
+  it('reads fresh revisions before writing', async () => {
+    const { writer } = await writerFor()
+    const revisions = await writer.freshRevisions()
+    assert.deepEqual([...revisions.keys()].sort(), [...ROWS].sort())
+    assert.equal(revisions.get('agentmail-tools'), 2)
+  })
+
+  it('retries once at the refreshed revision after a conflict', async () => {
+    let calls = 0
+    const { writer, writes } = await writerFor({
+      async mutate(ns, _ops, revision) {
+        calls += 1
+        if (calls === 1) {
+          return {
+            ok: false,
+            error: { message: `settings namespace "${ns}" changed since it was read (expected revision 1, now 2)` },
+          }
+        }
+        return { ok: true, value: { ns, autoGenerate: true, schema: {}, value: {}, applies: 'live', secrets: [], revision: 3 } }
+      },
+    })
+    const accepted = await writer.write('agentmail-tools', [{ op: 'set', path: ['apiKey'], value: 'k' }], new Map([['agentmail-tools', 1]]))
+    assert.equal(accepted, true)
+    assert.equal(writes.length, 2, 'the stale fence is retried exactly once')
+    assert.equal(writes[0]?.revision, 1)
+    assert.equal(writes[1]?.revision, 2, 'the retry uses the revision the Host serves now')
+  })
+
+  it('reports the Host refusal instead of a generic failure', async () => {
+    const { writer } = await writerFor({
+      async mutate() {
+        return { ok: false, error: { message: 'Configuration field "x" is not volatile' } }
+      },
+    })
+    await assert.rejects(
+      () => writer.write('agentmail-tools', [{ op: 'set', path: ['apiKey'], value: 'k' }], new Map([['agentmail-tools', 1]])),
+      /Configuration field "x" is not volatile/,
+    )
+  })
+
+  it('skips a namespace the Host does not serve', async () => {
+    const registration = await loadBundle()
+    const mounted = mount(registration, {
+      forms: Object.fromEntries(ROWS.map(ns => [ns, form({ status: 'unavailable', writable: false })])),
+    })
+    const entry = mounted.registrations.find(row => row.options['name'] === 'plugins.bundle.config')
+    assert.ok(entry)
+    const writer = (entry.options['inject'] as () => Record<string, unknown>)()['writer'] as {
+      write(ns: string, ops: unknown[], revisions: Map<string, number>): Promise<boolean>
+    }
+    const accepted = await writer.write('agentmail-tools', [{ op: 'set', path: ['apiKey'], value: 'k' }], new Map())
+    assert.equal(accepted, false)
+    assert.equal(mounted.writes.length, 0)
   })
 })

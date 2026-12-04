@@ -158,7 +158,7 @@ window.__ModuleLoader__.load({
         padding: '7px 14px',
         fontSize: '13px',
         fontWeight: 500,
-        color: 'var(--dsw-alias-label-on-color, #fff)',
+        color: 'var(--dsw-alias-label-primary-inverted, #ffffff)',
         background: 'var(--dsw-alias-brand-primary, rgb(65 118 230))',
         border: 'none',
         borderRadius: 'var(--dsw-radius-sm, 8px)',
@@ -293,20 +293,65 @@ window.__ModuleLoader__.load({
       })
     }
 
+    /** Every namespace this plugin configures, in write order. */
+    const NAMESPACES = [ROW.tools, ROW.identity, ROW.approval, ROW.inbound]
+
+    /**
+     * Write path operations through the settings remote.
+     *
+     * `configForms` queues writes at the revision it last read, and that revision
+     * moves whenever a row restarts (plugin reinstall, HMR replacement) — the
+     * first save after such a restart then fails with a settings conflict. The
+     * writer therefore reads fresh revisions first and retries once, and reports
+     * the Host's own message instead of a generic failure.
+     * @param ctx - the browser plugin context.
+     * @param byNamespace - settings form per profile entry id.
+     * @param mirror - the shared describe mirror that folds accepted views.
+     */
+    function createWriter(ctx, byNamespace, mirror) {
+      const freshRevisions = async () => {
+        const response = await ctx.remote.settings.describe()
+        if (!response.ok) throw new Error(response.error?.message ?? 'settings describe failed')
+        const revisions = new Map()
+        for (const view of response.value.namespaces) revisions.set(view.ns, view.revision)
+        return revisions
+      }
+      return {
+        freshRevisions,
+        /**
+         * @returns true when the namespace accepted the write, false when it is
+         *   not served or not writable right now.
+         * @throws with the Host's own refusal message.
+         */
+        async write(ns, ops, revisions) {
+          const form = byNamespace.get(ns)
+          if (form === undefined) return false
+          const snapshot = form.getSnapshot()
+          if (snapshot.status !== 'ready' || snapshot.writable !== true) return false
+          const expected = revisions.get(ns) ?? snapshot.revision
+          let response = await ctx.remote.settings.mutate(ns, ops, expected)
+          if (!response.ok) {
+            const again = await freshRevisions()
+            response = await ctx.remote.settings.mutate(ns, ops, again.get(ns))
+          }
+          if (!response.ok) throw new Error(response.error?.message ?? `the Host refused the change to ${ns}`)
+          mirror.acceptView(response.value)
+          return true
+        },
+      }
+    }
+
     /**
      * Save one API key into every served namespace so all four rows pick it up.
      * @returns how many namespaces accepted the write.
      */
-    async function saveApiKey(forms, key) {
-      const targets = writableForms(forms)
-      if (targets.length === 0) throw new Error('no writable AgentMail namespace is served')
+    async function saveApiKey(writer, key) {
+      const revisions = await writer.freshRevisions()
       let accepted = 0
-      for (const form of targets) {
-        const snapshot = form.getSnapshot()
-        const ok = await form.mutate([{ op: 'set', path: ['apiKey'], value: key }], snapshot.revision)
-        if (ok) accepted += 1
+      for (const ns of NAMESPACES) {
+        if (await writer.write(ns, [{ op: 'set', path: ['apiKey'], value: key }], revisions)) accepted += 1
       }
-      if (accepted === 0) throw new Error('the Host refused the API key')
+      if (accepted === 0) throw new Error('no writable AgentMail namespace is served')
       return accepted
     }
 
@@ -348,13 +393,14 @@ window.__ModuleLoader__.load({
      * itself once the settings mirror reports the secret as set.
      */
     function AgentMailKeyPrompt(props) {
-      const { t, forms, mirror } = props
+      const { t, forms, mirror, writer } = props
       const faces = React.useMemo(() => allForms(forms).concat([mirror]), [forms, mirror])
       useLiveFaces(faces)
       const [dismissed, setDismissed] = React.useState(promptDismissed)
       const [key, setKey] = React.useState('')
       const [busy, setBusy] = React.useState(false)
       const [failed, setFailed] = React.useState(false)
+      const [failure, setFailure] = React.useState('')
 
       if (dismissed || apiKeyConfigured(mirror) || firstReady(forms) === undefined) return null
 
@@ -364,10 +410,11 @@ window.__ModuleLoader__.load({
         setBusy(true)
         setFailed(false)
         try {
-          await saveApiKey(forms, trimmed)
+          await saveApiKey(writer, trimmed)
           setKey('')
         } catch (_error) {
           setFailed(true)
+          setFailure(_error instanceof Error ? _error.message : String(_error))
         } finally {
           setBusy(false)
         }
@@ -396,7 +443,9 @@ window.__ModuleLoader__.load({
             },
           }),
           React.createElement('span', { style: styles.hint }, t('apiKeyHint')),
-          failed ? React.createElement('p', { style: styles.error, role: 'alert' }, t('promptFailed')) : null,
+          failed
+            ? React.createElement('p', { style: styles.error, role: 'alert' }, `${t('promptFailed')} ${failure}`)
+            : null,
           React.createElement(
             'div',
             { style: styles.dialogActions },
@@ -429,12 +478,13 @@ window.__ModuleLoader__.load({
      * Plugins page, so enabling the plugin ends in a working configuration.
      */
     function AgentMailActivation(props) {
-      const { t, forms, mirror, packageName, onDismiss, onOpenDetails } = props
+      const { t, forms, mirror, writer, packageName, onDismiss, onOpenDetails } = props
       const faces = React.useMemo(() => allForms(forms).concat([mirror]), [forms, mirror])
       useLiveFaces(faces)
       const [key, setKey] = React.useState('')
       const [busy, setBusy] = React.useState(false)
       const [failed, setFailed] = React.useState(false)
+      const [failure, setFailure] = React.useState('')
 
       if (packageName !== 'dsh-agentmail') return null
       if (apiKeyConfigured(mirror) || writableForms(forms).length === 0) return null
@@ -445,11 +495,12 @@ window.__ModuleLoader__.load({
         setBusy(true)
         setFailed(false)
         try {
-          await saveApiKey(forms, trimmed)
+          await saveApiKey(writer, trimmed)
           setKey('')
           if (typeof onDismiss === 'function') onDismiss()
         } catch (_error) {
           setFailed(true)
+          setFailure(_error instanceof Error ? _error.message : String(_error))
         } finally {
           setBusy(false)
         }
@@ -474,7 +525,9 @@ window.__ModuleLoader__.load({
           },
         }),
         React.createElement('span', { style: styles.hint }, t('apiKeyHint')),
-        failed ? React.createElement('p', { style: styles.error, role: 'alert' }, t('promptFailed')) : null,
+        failed
+          ? React.createElement('p', { style: styles.error, role: 'alert' }, `${t('promptFailed')} ${failure}`)
+          : null,
         React.createElement(
           'div',
           { style: styles.dialogActions },
@@ -504,7 +557,7 @@ window.__ModuleLoader__.load({
 
     /** The AgentMail configuration card. */
     function AgentMailSettingsPage(props) {
-      const { t, forms, mirror } = props
+      const { t, forms, mirror, writer } = props
       const faces = React.useMemo(
         () => [forms.tools, forms.identity, forms.approval, forms.inbound, mirror],
         [forms, mirror],
@@ -555,26 +608,24 @@ window.__ModuleLoader__.load({
           { op: 'set', path: ['inbound', 'wakeIdleAgent'], value: current.wakeIdleAgent },
         ]
         const plan = [
-          [forms.tools, connection],
-          [forms.identity, connection.concat(policy)],
-          [forms.approval, policy],
-          [forms.inbound, connection.concat(watch)],
+          [ROW.tools, connection],
+          [ROW.identity, connection.concat(policy)],
+          [ROW.approval, policy],
+          [ROW.inbound, connection.concat(watch)],
         ]
 
         try {
-          let attempted = 0
-          for (const [form, ops] of plan) {
-            const snapshot = form.getSnapshot()
-            if (snapshot.status !== 'ready' || snapshot.writable !== true) continue
-            attempted += 1
-            const accepted = await form.mutate(ops, snapshot.revision)
-            if (!accepted) throw new Error('settings write refused')
+          const revisions = await writer.freshRevisions()
+          let accepted = 0
+          for (const [ns, ops] of plan) {
+            if (await writer.write(ns, ops, revisions)) accepted += 1
           }
-          if (attempted === 0) throw new Error('no writable AgentMail namespace is served')
+          if (accepted === 0) throw new Error('no writable AgentMail namespace is served')
           setDraft(null)
           setNotice({ kind: 'ok', text: t('saved') })
-        } catch (_error) {
-          setNotice({ kind: 'error', text: t('failed') })
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error)
+          setNotice({ kind: 'error', text: `${t('failed')} ${detail}` })
         } finally {
           setBusy(false)
         }
@@ -706,7 +757,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale', 'configForms'],
+      inject: ['slots', 'locale', 'configForms', 'remote', 'remote.settings'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, { en, ru }), 'agentmail: dictionaries')
         const t = ctx.locale.bind(NS)
@@ -720,11 +771,18 @@ window.__ModuleLoader__.load({
           for (const form of Object.values(forms)) void form.dispose()
         }, 'agentmail: settings forms')
         const mirror = ctx.configForms.describe()
+        const byNamespace = new Map([
+          [ROW.tools, forms.tools],
+          [ROW.identity, forms.identity],
+          [ROW.approval, forms.approval],
+          [ROW.inbound, forms.inbound],
+        ])
+        const writer = createWriter(ctx, byNamespace, mirror)
         ctx.effect(() => ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
           name: 'plugins.bundle.config',
           key: 'dsh-agentmail',
           locale: NS,
-          inject: () => ({ t, forms, mirror }),
+          inject: () => ({ t, forms, mirror, writer }),
         }, AgentMailSettingsPage)), 'agentmail: settings page')
         // The prompt is frame-wide and shows itself; the activation banner is
         // the guidance the Plugins page renders right after enabling the bundle.
@@ -733,13 +791,13 @@ window.__ModuleLoader__.load({
           id: 'agentmail-key-prompt',
           order: 10,
           locale: NS,
-          inject: () => ({ t, forms, mirror }),
+          inject: () => ({ t, forms, mirror, writer }),
         }, AgentMailKeyPrompt)), 'agentmail: key prompt')
         ctx.effect(() => ctx.slots.inject('plugins.bundle.activation', () => ctx.slots.register({
           name: 'plugins.bundle.activation',
           key: 'dsh-agentmail',
           locale: NS,
-          inject: () => ({ t, forms, mirror }),
+          inject: () => ({ t, forms, mirror, writer }),
         }, AgentMailActivation)), 'agentmail: activation prompt')
       },
     }
