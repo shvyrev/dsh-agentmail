@@ -50,7 +50,14 @@ export interface Config {
     idleDisposeMs: number
     maxLive: number
     followupSweepMs: number
+    /** Default working directory for a new thread session. */
     cwd?: string
+    /** Directory holding one folder per project; enables subject routing. */
+    projectsRoot?: string
+    /** Project folder used when the subject names none. */
+    defaultProject?: string
+    /** Operator aliases: any subject containing `match` routes to `cwd`. */
+    routes?: { match: string; cwd: string }[]
   }
 }
 
@@ -120,7 +127,25 @@ export const Config: Schema<Config> = Schema.object({
     maxLive: Schema.number().default(50).description('Flood cap. Disposal is non-destructive, so eviction order is irrelevant.'),
     followupSweepMs: Schema.number().default(5 * 60_000)
       .description('Interval between sweeps for due follow-up labels, in milliseconds.'),
-    cwd: Schema.string().description('Absolute working directory for thread sessions. Defaults to process.cwd().'),
+    cwd: Schema.string().description([
+      'Absolute working directory for a new thread session when the subject names no project.',
+      'Defaults to process.cwd().',
+    ].join(' ')),
+    projectsRoot: Schema.string().description([
+      'Absolute directory holding one folder per project, such as `/Users/me/projects`.',
+      'Setting it enables subject routing: a new thread session starts in the project its subject names.',
+    ].join(' ')),
+    defaultProject: Schema.string().description([
+      'Project folder under `projectsRoot` used when the subject names no project.',
+      'Without it, such mail uses `cwd`.',
+    ].join(' ')),
+    routes: Schema.array(Schema.object({
+      match: Schema.string().required().description('Case-insensitive text that must appear in the subject.'),
+      cwd: Schema.string().required().description('Absolute directory to use for matching mail.'),
+    })).description([
+      'Operator aliases, checked before subject tags.',
+      'Use them when a project must be addressed by another name, or lives outside `projectsRoot`.',
+    ].join(' ')),
   }),
 }) as unknown as Schema<Config>
 

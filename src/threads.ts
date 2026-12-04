@@ -9,6 +9,7 @@
  */
 import type { Config } from './config.js'
 import { sessionIdFor } from './naming.js'
+import { renderRoute, type Route } from './routing.js'
 
 /** The agent surface this module needs. Narrow on purpose, so it can be faked. */
 export interface InjectableAgent {
@@ -31,8 +32,12 @@ export interface SessionPort {
   get(sessionId: string): InjectableAgent | undefined
   /** Whether a persisted session log exists for this id. */
   exists(sessionId: string): Promise<boolean>
-  /** Create a fresh agent on this session id. */
-  create(sessionId: string): Promise<OwnedAgent>
+  /**
+   * Create a fresh agent on this session id.
+   * @param sessionId - identity shared by the agent registry and the session log.
+   * @param cwd - working directory for the new session, when routing chose one.
+   */
+  create(sessionId: string, cwd?: string): Promise<OwnedAgent>
   /** Resume an agent from its persisted log. */
   resume(sessionId: string): Promise<OwnedAgent>
 }
@@ -48,6 +53,8 @@ export interface Delivery {
   sessionId: string
   branch: DeliveryBranch
   woken: boolean
+  /** Project folder the new session was started in, when routing named one. */
+  project?: string
 }
 
 interface Entry {
@@ -105,13 +112,20 @@ export class ThreadSessionRouter {
    * @param threadId - the AgentMail thread.
    * @param text - model-facing content, already fenced by the caller.
    * @param wake - whether to start a turn rather than only appending context.
+   * @param route - project routing for a session that has to be created; a
+   * resumed session keeps the working directory recorded in its header.
    * @returns the delivery outcome, or undefined when no session could be reached.
    */
-  async deliver(threadId: string, text: string, wake: boolean): Promise<Delivery | undefined> {
+  async deliver(
+    threadId: string,
+    text: string,
+    wake: boolean,
+    route?: Route,
+  ): Promise<Delivery | undefined> {
     if (this.disposed) return undefined
     const sessionId = this.sessionIdFor(threadId)
 
-    const acquired = await this.acquire(threadId, sessionId)
+    const acquired = await this.acquire(threadId, sessionId, route)
     if (acquired === undefined) return undefined
 
     try {
@@ -124,7 +138,12 @@ export class ThreadSessionRouter {
       return undefined
     }
 
-    return { sessionId, branch: acquired.branch, woken: wake }
+    return {
+      sessionId,
+      branch: acquired.branch,
+      woken: wake,
+      ...(route?.project === undefined ? {} : { project: route.project }),
+    }
   }
 
   /**
@@ -136,7 +155,11 @@ export class ThreadSessionRouter {
    * the result rather than in shared state, so concurrent deliveries to
    * different threads cannot mislabel each other.
    */
-  private async acquire(threadId: string, sessionId: string): Promise<Acquired | undefined> {
+  private async acquire(
+    threadId: string,
+    sessionId: string,
+    route: Route | undefined,
+  ): Promise<Acquired | undefined> {
     const live = this.entries.get(sessionId)
     if (live !== undefined) {
       live.lastUsed = this.now()
@@ -149,7 +172,7 @@ export class ThreadSessionRouter {
     const pending = this.inFlight.get(sessionId)
     if (pending !== undefined) return pending
 
-    const attempt = this.build(threadId, sessionId)
+    const attempt = this.build(threadId, sessionId, route)
       .finally(() => { this.inFlight.delete(sessionId) })
     this.inFlight.set(sessionId, attempt)
     return attempt
@@ -160,7 +183,11 @@ export class ThreadSessionRouter {
     return this.options.config.threadSessions.enabled ? branch : 'fallback'
   }
 
-  private async build(threadId: string, sessionId: string): Promise<Acquired | undefined> {
+  private async build(
+    threadId: string,
+    sessionId: string,
+    route: Route | undefined,
+  ): Promise<Acquired | undefined> {
     try {
       if (await this.options.sessions.exists(sessionId)) {
         const owned = await this.options.sessions.resume(sessionId)
@@ -170,10 +197,13 @@ export class ThreadSessionRouter {
 
       // Fresh: AgentMail rebuilds the conversation we never stored. Seeding
       // happens before the first turn, so the agent starts with full history.
+      // How the working directory was chosen is part of that history: the
+      // model sees the directory, never the reasoning behind it.
       const seed = await this.options.seedThread(threadId)
-      const owned = await this.options.sessions.create(sessionId)
+      const routed = route === undefined ? seed : `${renderRoute(route)}\n\n${seed}`
+      const owned = await this.options.sessions.create(sessionId, route?.cwd)
       this.track(sessionId, owned)
-      if (seed.length > 0) owned.agent.inject(seed)
+      if (routed.length > 0) owned.agent.inject(routed)
       return { agent: owned.agent, branch: this.branchFor('created') }
     } catch (error) {
       this.options.onError?.(error, `acquire ${sessionId}`)

@@ -206,6 +206,57 @@ as `agentOptions` to `agents.create()` and `agents.resume()`. Without that, the 
 freshly created thread fails with `agent … has no provider/model`. A composition that mounts no
 default-model service keeps creating route-less agents, exactly as before.
 
+## Which project a thread lands in
+
+One inbox can serve every project on the machine, because a thread's **subject** decides
+where its session starts. A session is created once, on the first message of a thread, and
+DSH records its working directory in the session header: that directory becomes the project
+bucket of the session log, the root for `AGENTS.md` discovery, the file-factory/sandbox base,
+and the `working-directory` prompt section. Getting it wrong does not raise an error — the
+session simply starts somewhere else, without the project's instructions. So routing is
+resolved before `agents.create`, never after.
+
+```mermaid
+flowchart TD
+  S([subject of the<br/>first message]) --> R{"matches a<br/>threadSessions.routes<br/>entry?"}
+  R -->|yes| RC[that route's cwd]
+  R -->|no| T{"contains [project]<br/>and that folder<br/>exists?"}
+  T -->|yes| TC[projectsRoot/project]
+  T -->|no| W{"names a folder under<br/>projectsRoot as a word?"}
+  W -->|yes| WC[projectsRoot/name]
+  W -->|no| D{"threadSessions<br/>.defaultProject set?"}
+  D -->|yes| DC[projectsRoot/defaultProject]
+  D -->|no| F["threadSessions.cwd<br/>(then process.cwd())"]
+```
+
+What the sender writes, with `projectsRoot: /Users/me/projects`:
+
+| Subject | Session starts in |
+|---|---|
+| `[dsh-mail-demo] add a README` | `/Users/me/projects/dsh-mail-demo` |
+| `Почини, пожалуйста, dsh-agentmail — упал билд` | `/Users/me/projects/dsh-agentmail` |
+| `[rebuild] nightly invoice` with `routes: [{match: rebuild, cwd: /srv/billing}]` | `/srv/billing` |
+| `[typoo-project] hi` | the default, **and the agent is told the tag did not resolve** |
+| `just a question` | the default directory |
+
+Rules that keep a typo from becoming damage:
+
+- **Only directories that exist.** A name is resolved against `projectsRoot`, must exist, must
+  be relative, and must not escape the root — `[../../etc]` is refused, and a miss never
+  creates a folder.
+- **A miss is reported, not hidden.** The seed injected before the first turn starts with
+  `Working directory: … (project …, matched the subject tag)`, or with the explanation that
+  the tag did not resolve. The agent sees the directory in its prompt anyway; it has no other
+  way to learn that the directory was a guess.
+- **A thread keeps its project.** Resumed sessions keep the header directory; only a new
+  thread can land somewhere else. To move a conversation, start a new mail thread.
+- **The tag is a convention, not a secret.** Anyone who can mail the inbox can pick a project
+  the agent is already allowed to touch. `routes` narrows what can be addressed; `readOnly`,
+  `allowedRecipients`, and the approval gate still bound what the agent may do.
+
+The same convention works outbound: tell the agent to put `[project]` in the subject of mail it
+sends, so a reply comes back into the same project.
+
 ## Follow-ups: why not `schedule_create`?
 
 Harness Schedule reminders only fire while a session has a **live root Agent**, and the only
@@ -287,6 +338,10 @@ in the patch restarts the plugin.
 | `threadSessions.idleDisposeMs` | `900000` | |
 | `threadSessions.maxLive` | `50` | Flood cap |
 | `threadSessions.followupSweepMs` | `300000` | |
+| `threadSessions.cwd` | process cwd | Working directory when the subject names no project |
+| `threadSessions.projectsRoot` | — | Enables routing: one folder per project under this absolute path |
+| `threadSessions.defaultProject` | — | Folder under `projectsRoot` used when the subject names none |
+| `threadSessions.routes` | `[]` | `[{match, cwd}]` aliases, checked before subject tags |
 
 ## Implementation notes
 

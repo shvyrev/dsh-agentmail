@@ -23,6 +23,7 @@ import { Config, pathsTouch, type LiveSettings } from './config.js'
 import { sweepFollowups } from './followup.js'
 import { EVENT_TYPE, FAILURE_EVENTS, FRAME } from './naming.js'
 import { renderFailureNotice, renderInboundNotice, renderThread } from './render.js'
+import { resolveRoute } from './routing.js'
 import { superviseSocket, type SupervisedSocket } from './socket.js'
 import { ThreadSessionRouter, type InjectableAgent, type OwnedAgent, type SessionPort } from './threads.js'
 
@@ -88,11 +89,19 @@ export function apply(ctx: Context, config: Config): void {
     const threadId = raw.threadId ?? raw.thread_id
     if (threadId === undefined) return
     const message = toRenderable(raw)
-    await router.deliver(
+    // Routing is decided from the ONE thing the sender controls, and it only
+    // matters for a thread that has no session yet: a resumed session keeps the
+    // working directory recorded in its header, so a thread stays in its project.
+    const route = resolveRoute(message.subject, config)
+    const delivery = await router.deliver(
       threadId,
       renderInboundNotice(message, config.maxBodyChars),
       settings.wakeIdleAgent(),
+      route,
     )
+    if (delivery?.branch === 'created' && route.cwd !== undefined) {
+      ctx.logger?.info?.(`[dsh-agentmail] thread ${threadId} → ${route.cwd} (${route.match})`)
+    }
   }
 
   let lastSeen: Date | undefined
@@ -339,11 +348,14 @@ function sessionPort(ctx: Context, config: Config): SessionPort {
       // message.
       return sessionExists(persistenceRef.current, sessionId)
     },
-    async create(sessionId) {
+    async create(sessionId, cwd) {
       const agentOptions = threadAgentOptions(ctx)
       const handle = await ctx.agents.create({
         sessionId: SessionId(sessionId),
-        meta: { cwd: config.threadSessions.cwd ?? process.cwd() },
+        // `cwd` is durable session metadata: DSH buckets the session log by it,
+        // and AGENTS.md discovery, the file sandbox and the working-directory
+        // prompt section all read it.
+        meta: { cwd: cwd ?? config.threadSessions.cwd ?? process.cwd() },
         ...(agentOptions === undefined ? {} : { agentOptions }),
       })
       return toOwned(handle, wrap)

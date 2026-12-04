@@ -30,6 +30,8 @@ interface Recorder {
   port: SessionPort
   agents: Map<string, FakeAgent>
   created: string[]
+  /** Working directory each created session was started in. */
+  createdCwd: Map<string, string | undefined>
   resumed: string[]
   disposed: string[]
   persisted: Set<string>
@@ -41,6 +43,7 @@ function recorder(options: { persisted?: string[], createDelayMs?: number } = {}
   const state: Recorder = {
     agents: new Map(),
     created: [],
+    createdCwd: new Map(),
     resumed: [],
     disposed: [],
     persisted: new Set(options.persisted ?? []),
@@ -67,9 +70,10 @@ function recorder(options: { persisted?: string[], createDelayMs?: number } = {}
     async exists(sessionId) {
       return state.persisted.has(sessionId)
     },
-    async create(sessionId) {
+    async create(sessionId, cwd) {
       if (state.createDelayMs > 0) await new Promise(resolve => setTimeout(resolve, state.createDelayMs))
       state.created.push(sessionId)
+      state.createdCwd.set(sessionId, cwd)
       return own(sessionId)
     },
     async resume(sessionId) {
@@ -326,5 +330,72 @@ describe('failure handling', () => {
     assert.equal(await router.deliver('thread_1', 'FIRST', false), undefined)
     assert.notEqual(await router.deliver('thread_1', 'SECOND', false), undefined)
     assert.equal(attempts, 2)
+  })
+})
+
+describe('project routing', () => {
+  it('starts a new session in the routed project and explains the choice', async () => {
+    const state = recorder()
+    const router = new ThreadSessionRouter({
+      config: config(),
+      sessions: state.port,
+      seedThread: async () => 'THREAD HISTORY',
+    })
+
+    const result = await router.deliver('thread_1', 'NEW MAIL', false, {
+      cwd: '/projects/dsh-mail-demo',
+      project: 'dsh-mail-demo',
+      match: 'tag',
+    })
+
+    assert.equal(state.createdCwd.get('agentmail-thread_1'), '/projects/dsh-mail-demo')
+    assert.equal(result?.project, 'dsh-mail-demo')
+    // The directory choice is part of the durable context, before the history.
+    assert.deepEqual(state.agents.get('agentmail-thread_1')?.injected, [
+      'Working directory: /projects/dsh-mail-demo (project "dsh-mail-demo", matched the subject tag).\n\nTHREAD HISTORY',
+      'NEW MAIL',
+    ])
+  })
+
+  it('carries a routing miss into the seed so the agent can report it', async () => {
+    const state = recorder()
+    const router = new ThreadSessionRouter({
+      config: config(),
+      sessions: state.port,
+      seedThread: async () => '',
+    })
+
+    await router.deliver('thread_1', 'NEW MAIL', false, {
+      cwd: '/projects',
+      match: 'none',
+      requested: 'typo',
+      note: 'The subject asked for project "typo".',
+    })
+
+    const injected = state.agents.get('agentmail-thread_1')?.injected ?? []
+    assert.equal(injected.length, 2)
+    assert.match(injected[0] ?? '', /project "typo"/)
+    assert.equal(injected[1], 'NEW MAIL')
+  })
+
+  it('ignores the route when the session already exists', async () => {
+    // A resumed session keeps the working directory DSH recorded in its header;
+    // routing must never claim it moved the thread.
+    const state = recorder({ persisted: ['agentmail-thread_1'] })
+    const router = new ThreadSessionRouter({
+      config: config(),
+      sessions: state.port,
+      seedThread: async () => 'HISTORY',
+    })
+
+    await router.deliver('thread_1', 'NEW MAIL', false, {
+      cwd: '/projects/dsh-mail-demo',
+      project: 'dsh-mail-demo',
+      match: 'tag',
+    })
+
+    assert.deepEqual(state.created, [])
+    assert.deepEqual(state.resumed, ['agentmail-thread_1'])
+    assert.deepEqual(state.agents.get('agentmail-thread_1')?.injected, ['NEW MAIL'])
   })
 })

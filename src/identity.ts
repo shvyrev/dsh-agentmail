@@ -55,6 +55,16 @@ export function identityText(address: string | undefined, config: Config): strin
       : `You own the email inbox \`${address}\`. Mail sent from it is real mail to real people.`,
   ]
 
+  if (config.threadSessions.projectsRoot !== undefined && config.threadSessions.projectsRoot.length > 0) {
+    lines.push(
+      '',
+      `Inbound mail is routed by subject: a \`[project-name]\` tag, or a project name used as a word,`,
+      `starts the thread's session in that project under \`${config.threadSessions.projectsRoot}\`.`,
+      'When you write to a person about a project, put the same tag in the subject so a reply lands',
+      'in the right project.',
+    )
+  }
+
   if (config.readOnly) {
     lines.push('', 'This deployment is READ-ONLY: you can read and search mail but cannot send it.')
   } else {

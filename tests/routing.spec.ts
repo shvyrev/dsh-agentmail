@@ -1,0 +1,158 @@
+import assert from 'node:assert/strict'
+import { describe, it } from 'node:test'
+import { Config } from '../src/config.js'
+import {
+  projectDirectory, renderRoute, resolveRoute, subjectTags, subjectWord, type RouteDeps,
+} from '../src/routing.js'
+
+/** A routing config: one projects root and no explicit routes. */
+function config(threadSessions: Record<string, unknown> = {}): Config {
+  return new Config({
+    apiKey: 'k',
+    threadSessions: { projectsRoot: '/projects', ...threadSessions },
+  } as unknown as Config)
+}
+
+/** A fake filesystem: only the listed project folders exist. */
+function deps(projects: readonly string[] = ['dsh-mail-demo', 'dsh-agentmail', 'demo-mvp']): RouteDeps {
+  const directories = new Set(projects.map(name => `/projects/${name}`))
+  directories.add('/elsewhere/legacy')
+  return {
+    isDirectory: path => directories.has(path),
+    listProjects: () => [...projects],
+  }
+}
+
+describe('subject tags', () => {
+  it('reads bracketed tags in order', () => {
+    assert.deepEqual(subjectTags('[dsh-mail-demo] Re: [later] fix the build'), ['dsh-mail-demo', 'later'])
+  })
+
+  it('ignores prose brackets that cannot be a folder name', () => {
+    assert.deepEqual(subjectTags('ready [not a name] ok'), [])
+  })
+
+  it('tolerates a missing subject', () => {
+    assert.deepEqual(subjectTags(undefined), [])
+  })
+})
+
+describe('bare project names', () => {
+  it('finds a name used as a word, case-insensitively', () => {
+    assert.equal(subjectWord('Задача: DSH-Mail-Demo — добавь README', ['dsh-mail-demo']), 'dsh-mail-demo')
+  })
+
+  it('does not match a longer word that merely starts with the name', () => {
+    assert.equal(subjectWord('open dsh-mail-demo2 please', ['dsh-mail-demo']), undefined)
+  })
+
+  it('prefers the longest name when one is a prefix of another', () => {
+    assert.equal(subjectWord('project dsh-mail-demo', ['dsh-mail', 'dsh-mail-demo']), 'dsh-mail-demo')
+  })
+})
+
+describe('project directory', () => {
+  it('resolves an existing folder under the root', () => {
+    assert.equal(projectDirectory('dsh-mail-demo', '/projects', deps()), '/projects/dsh-mail-demo')
+  })
+
+  it('refuses a traversal segment', () => {
+    assert.equal(projectDirectory('../etc', '/projects', deps()), undefined)
+  })
+
+  it('refuses an absolute path', () => {
+    assert.equal(projectDirectory('/etc', '/projects', deps()), undefined)
+  })
+
+  it('refuses a folder that does not exist', () => {
+    assert.equal(projectDirectory('typo-project', '/projects', deps()), undefined)
+  })
+})
+
+describe('routing decisions', () => {
+  it('routes by subject tag', () => {
+    const route = resolveRoute('[dsh-mail-demo] add a README', config(), deps())
+    assert.equal(route.match, 'tag')
+    assert.equal(route.cwd, '/projects/dsh-mail-demo')
+    assert.equal(route.project, 'dsh-mail-demo')
+    assert.equal(route.note, undefined)
+  })
+
+  it('routes by a name used as a word', () => {
+    const route = resolveRoute('Пожалуйста, dsh-agentmail: почини сборку', config(), deps())
+    assert.equal(route.match, 'word')
+    assert.equal(route.cwd, '/projects/dsh-agentmail')
+  })
+
+  it('prefers an explicit route over a subject tag', () => {
+    const route = resolveRoute('[dsh-mail-demo] invoice run', config({
+      routes: [{ match: 'invoice', cwd: '/elsewhere/legacy' }],
+    }), deps())
+    assert.equal(route.match, 'route')
+    assert.equal(route.cwd, '/elsewhere/legacy')
+  })
+
+  it('reports a route whose directory disappeared', () => {
+    const route = resolveRoute('invoice run', config({
+      routes: [{ match: 'invoice', cwd: '/elsewhere/gone' }],
+    }), deps())
+    assert.equal(route.match, 'none')
+    assert.equal(route.requested, 'invoice')
+    assert.match(route.note ?? '', /not a directory/)
+  })
+
+  it('falls back to the default project and says which tag failed', () => {
+    const route = resolveRoute('[typo-project] hello', config({ defaultProject: 'demo-mvp' }), deps())
+    assert.equal(route.match, 'default')
+    assert.equal(route.cwd, '/projects/demo-mvp')
+    assert.equal(route.requested, 'typo-project')
+    assert.match(route.note ?? '', /no project that exists under \/projects/)
+  })
+
+  it('falls back to cwd when the subject asks for nothing', () => {
+    const route = resolveRoute('just a question', config({ cwd: '/projects' }), deps())
+    assert.equal(route.match, 'none')
+    assert.equal(route.cwd, '/projects')
+    assert.equal(route.note, undefined)
+  })
+
+  it('explains a miss instead of silently using the fallback', () => {
+    const route = resolveRoute('[dsh-mail-demo2] hello', config({ cwd: '/projects' }), deps())
+    assert.equal(route.match, 'none')
+    assert.equal(route.requested, 'dsh-mail-demo2')
+    assert.match(route.note ?? '', /is not a directory under \/projects/)
+  })
+
+  it('does not treat a subject as a failure when routing is not configured', () => {
+    const bare = new Config({ apiKey: 'k' } as unknown as Config)
+    const route = resolveRoute('[anything] hello', bare, deps())
+    assert.equal(route.match, 'none')
+    assert.equal(route.cwd, undefined)
+    assert.equal(route.note, undefined)
+  })
+
+  it('never routes through an injected traversal', () => {
+    const route = resolveRoute('[../../etc] hello', config({ cwd: '/projects' }), deps())
+    assert.equal(route.cwd, '/projects')
+    assert.equal(route.requested, undefined)
+  })
+})
+
+describe('route rendering', () => {
+  it('names the project and how it was chosen', () => {
+    const text = renderRoute({ cwd: '/projects/dsh-mail-demo', project: 'dsh-mail-demo', match: 'tag' })
+    assert.match(text, /Working directory: \/projects\/dsh-mail-demo/)
+    assert.match(text, /project "dsh-mail-demo", matched the subject tag/)
+  })
+
+  it('carries the explanation of a miss', () => {
+    const text = renderRoute({
+      cwd: '/projects',
+      match: 'none',
+      requested: 'typo',
+      note: 'The subject asked for project "typo".',
+    })
+    assert.match(text, /configured fallback/)
+    assert.match(text, /project "typo"/)
+  })
+})
