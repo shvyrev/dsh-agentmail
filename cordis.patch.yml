@@ -34,8 +34,13 @@
         apiKey: !!js process.env.AGENTMAIL_API_KEY
         requireApprovalForSend: true
 
+    # Project routing is per-deployment: point `projectsRoot` at the directory
+    # that holds one folder per project and inbound mail starts its thread
+    # session in the project its subject names (`[project]`, or the bare name).
     - id: agentmail-inbound
       name: dsh-agentmail/inbound
       config:
         apiKey: !!js process.env.AGENTMAIL_API_KEY
         inboxId: !!js process.env.AGENTMAIL_INBOX_ID
+        # threadSessions:
+        #   projectsRoot: /Users/me/projects

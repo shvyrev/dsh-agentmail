@@ -109,8 +109,15 @@ describe('routing decisions', () => {
     assert.match(route.note ?? '', /no project that exists under \/projects/)
   })
 
-  it('falls back to cwd when the subject asks for nothing', () => {
+  it('falls back to cwd when the subject asks for nothing, and says so', () => {
     const route = resolveRoute('just a question', config({ cwd: '/projects' }), deps())
+    assert.equal(route.match, 'none')
+    assert.equal(route.cwd, '/projects')
+    assert.match(route.note ?? '', /Ask the sender which project/)
+  })
+
+  it('stays quiet about routing when no subject arrived', () => {
+    const route = resolveRoute(undefined, config({ cwd: '/projects' }), deps())
     assert.equal(route.match, 'none')
     assert.equal(route.cwd, '/projects')
     assert.equal(route.note, undefined)

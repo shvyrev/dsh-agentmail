@@ -225,6 +225,14 @@ export function resolveRoute(
       `The subject asked for project "${wanted}", which is not a directory under ${root}. This session runs in ${cwd ?? '(the process directory)'} instead.`,
     )
   }
+  if (root !== undefined && subject !== undefined && subject.trim().length > 0) {
+    // Routing is on but the sender named nothing. Say so, or the agent may
+    // start changing files in the fallback directory of a project it never saw.
+    return fallback(
+      undefined,
+      `The subject names no project under ${root}, so this session runs in ${cwd ?? '(the process directory)'}. Ask the sender which project the task belongs to before changing files.`,
+    )
+  }
   return fallback()
 }
 
